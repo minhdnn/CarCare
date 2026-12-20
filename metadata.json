@@ -1,0 +1,6 @@
+{
+  "name": "CarCare - Quản Lý Ô Tô",
+  "description": "Quản lý bảo dưỡng ô tô, theo dõi chi phí xăng dầu, tạo nhiệm vụ tự bảo dưỡng hàng tháng và hỗ trợ nhiều xe với nút ghi nhận 1 chạm.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
