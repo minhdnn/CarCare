@@ -1,6 +1,5 @@
 package com.example.ui.dialogs.task
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,7 +42,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CareTaskGroups
 import com.example.data.model.ExpenseCategories
@@ -58,7 +56,6 @@ import com.example.ui.common.DialogSectionLabel
 import com.example.ui.common.ExpandableFormSection
 import com.example.ui.common.LucideIcons
 import com.example.ui.common.QuickChoicePill
-import com.example.ui.common.appCardBorder
 import com.example.ui.common.carCareButtonContentColor
 import com.example.ui.common.carCareOutlinedTextFieldColors
 import com.example.ui.common.formatMoneyInputValue

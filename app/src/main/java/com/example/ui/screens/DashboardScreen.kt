@@ -26,7 +26,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -40,7 +39,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -50,22 +48,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ExpenseCategories
@@ -75,13 +64,13 @@ import com.example.data.model.PrimaryExpenseCategory
 import com.example.data.model.QuickActionDefaults
 import com.example.data.model.QuickActionShortcut
 import com.example.data.model.Vehicle
-import com.example.data.model.VehicleUnitConfig
 import com.example.domain.LatestOdoCheckIn
 import com.example.ui.common.AppUiTokens
 import com.example.ui.common.CarCareIcons
 import com.example.ui.common.CategoryIconBadge
 import com.example.ui.common.EmptyStateCard
 import com.example.ui.common.FormatUtils
+import com.example.ui.common.IgnoredOdoInlineText
 import com.example.ui.common.LucideIcons
 import com.example.ui.common.appCardBorder
 import com.example.ui.common.carCareButtonContentColor
@@ -89,7 +78,6 @@ import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.i18n.LocalDateFormatPattern
 import com.example.ui.i18n.LocalVehicleUnitConfig
-import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.adaptiveAccent
 import com.example.ui.theme.carCareColors
@@ -126,7 +114,8 @@ fun DashboardScreen(
     onManageCheckpointsClick: () -> Unit = {},
     latestOdoCheckIn: LatestOdoCheckIn? = null,
     fuelAnalytics: FuelAnalytics = FuelAnalytics(),
-    onNavigateToFuel: () -> Unit = onNavigateToCost
+    onNavigateToFuel: () -> Unit = onNavigateToCost,
+    ignoredRecordIds: Set<Long> = emptySet()
 ) {
     val colors = MaterialTheme.carCareColors
     val strings = LocalAppStrings.current
@@ -702,6 +691,7 @@ fun DashboardScreen(
                         topRecent.forEachIndexed { idx, record ->
                             RecentRecordCompactRow(
                                 record = record,
+                                isOdoIgnored = record.odometer > 0 && record.id in ignoredRecordIds,
                                 onClick = { onEditRecentRecord(record) }
                             )
                             if (idx < topRecent.lastIndex) {
@@ -1125,6 +1115,7 @@ private fun CarCareSubItemTile(
 @Composable
 private fun RecentRecordCompactRow(
     record: MaintenanceRecord,
+    isOdoIgnored: Boolean = false,
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.carCareColors
@@ -1190,15 +1181,36 @@ private fun RecentRecordCompactRow(
                     modifier = Modifier.align(Alignment.CenterVertically)
                 )
                 if (record.odometer > 0) {
-                    Text(
-                        text = "• ${FormatUtils.formatKm(record.odometer, unitCfg, language)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = MonoFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        modifier = Modifier.align(Alignment.CenterVertically)
-                    )
+                    if (isOdoIgnored) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.align(Alignment.CenterVertically)
+                        ) {
+                            Text(
+                                text = "• ",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = MonoFontFamily,
+                                color = colors.textTertiary,
+                                maxLines = 1
+                            )
+                            IgnoredOdoInlineText(
+                                odometer = record.odometer,
+                                unitConfig = unitCfg,
+                                language = language,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "• ${FormatUtils.formatKm(record.odometer, unitCfg, language)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.align(Alignment.CenterVertically)
+                        )
+                    }
                 }
                 Text(
                     text = "• ${strings.categoryShortLabel(category)}",

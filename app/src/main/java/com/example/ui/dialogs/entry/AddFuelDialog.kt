@@ -16,7 +16,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CurrencyOption
 import com.example.data.model.LocalLocationCatalog
@@ -174,10 +173,11 @@ fun AddFuelDialog(
         dismissLabel = strings.cancel,
         confirmLabel = if (isElectric) strings.evSaveChargeBtn else if (isVi) "Lưu đổ xăng" else "Save Fuel",
         confirmColor = dialogAccent,
+        confirmEnabled = !odoBounds.isBlocked,
         confirmTestTag = "confirm_fuel_button",
         onDismiss = onDismiss,
         onConfirm = {
-            if (parsedTimestamp == null || costInvalid || priceInvalid) {
+            if (parsedTimestamp == null || costInvalid || priceInvalid || odoBounds.isBlocked) {
                 attemptedSubmit = true
                 return@CarCareDialogFrame
             }
@@ -344,6 +344,7 @@ fun AddFuelDialog(
                         else if (isVi) "Tùy chọn" else "Optional"
                     )
                 },
+                isError = odoBounds.isBlocked,
                 visualTransformation = odoVisualTransformation,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,

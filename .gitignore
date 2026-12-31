@@ -16,3 +16,9 @@
 local.properties
 .env
 debug.keystore
+.build-outputs/
+/.aistudio/
+*.apk
+*.aab
+*.jks
+*.keystore

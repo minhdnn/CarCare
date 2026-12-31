@@ -20,7 +20,6 @@ import com.example.data.model.LocationCatalog
 import com.example.data.model.MaintenanceRecord
 import com.example.data.model.MaintenanceTaskTemplate
 import com.example.data.model.MaintenanceTodoNote
-import com.example.data.model.OdoCheckpointEntity
 import com.example.data.model.Vehicle
 import com.example.data.model.VehicleUnitConfig
 import com.example.domain.CheckpointValidationResult
@@ -44,7 +43,6 @@ import com.example.domain.model.CostPeriodFilter
 import com.example.domain.model.OperatingCostAnalytics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -166,17 +164,17 @@ class CarCareComposeUiTest {
         // Enter ODO below older day (9,500 < 10,000) -> warning appears
         composeTestRule.onNodeWithTag("fuel_odo_input").performScrollTo().performTextInput("9500")
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("odo_bounds_warning_banner").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("odo_bounds_error_banner").performScrollTo().assertIsDisplayed()
 
         // Enter ODO above newer day (12,500 > 12,000) -> warning appears
         composeTestRule.onNodeWithTag("fuel_odo_input").performScrollTo().performTextReplacement("12500")
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("odo_bounds_warning_banner").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("odo_bounds_error_banner").performScrollTo().assertIsDisplayed()
 
         // Enter valid ODO between 10,000 and 12,000 -> warning disappears
         composeTestRule.onNodeWithTag("fuel_odo_input").performTextReplacement("11000")
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("odo_bounds_warning_banner").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("odo_bounds_error_banner").assertDoesNotExist()
     }
 
     @Test
@@ -209,7 +207,7 @@ class CarCareComposeUiTest {
             .performTextReplacement(midDateStr)
         composeTestRule.onNodeWithTag("quick_entry_odo_input").performScrollTo().performTextReplacement("19500")
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("odo_bounds_warning_banner").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("odo_bounds_error_banner").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -240,7 +238,7 @@ class CarCareComposeUiTest {
         composeTestRule.onNodeWithTag("log_date_input").performScrollTo().performTextReplacement(midDateStr)
         composeTestRule.onNodeWithTag("log_odo_input").performScrollTo().performTextInput("22500")
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("odo_bounds_warning_banner").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("odo_bounds_error_banner").performScrollTo().assertIsDisplayed()
     }
 
     @Test

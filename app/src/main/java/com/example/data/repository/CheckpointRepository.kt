@@ -6,7 +6,6 @@ import com.example.domain.OdoTimelineBoundsResolver
 import androidx.room.withTransaction
 import com.example.data.local.AppDatabase
 import com.example.data.model.AppLanguage
-import com.example.data.model.MaintenanceRecord
 import com.example.data.model.OdoCheckpointEntity
 import com.example.data.model.VehicleUnitConfig
 import com.example.ui.common.FormatUtils
@@ -51,6 +50,22 @@ class CheckpointRepository(private val db: AppDatabase) {
         val existingCheckpoints = checkpointDao.getCheckpointsForVehicleList(vehicleId)
         val existingRecords = recordDao.getRecordsForVehicleList(vehicleId)
 
+        val bounds = OdoTimelineBoundsResolver.resolveBounds(
+            targetTimestamp = timestamp,
+            enteredOdo = odometer,
+            records = existingRecords,
+            checkpoints = existingCheckpoints,
+            vehicle = vehicle,
+            excludingCheckpointId = excludingId
+        )
+
+        if (bounds.isBlocked) {
+            return@withContext CheckpointValidationResult(
+                isValid = false,
+                errorMessage = bounds.formatErrorMessage(unitConfig, datePattern, language)
+            )
+        }
+
         val targetDay = OdoTimelineBoundsResolver.dayKey(timestamp)
         val duplicateSameDayOdo = existingCheckpoints.firstOrNull { cp ->
             cp.id != excludingId &&
@@ -69,19 +84,7 @@ class CheckpointRepository(private val db: AppDatabase) {
             )
         }
 
-        val bounds = OdoTimelineBoundsResolver.resolveBounds(
-            targetTimestamp = timestamp,
-            enteredOdo = odometer,
-            records = existingRecords,
-            checkpoints = existingCheckpoints,
-            vehicle = vehicle,
-            excludingCheckpointId = excludingId
-        )
-
-        CheckpointValidationResult(
-            isValid = true,
-            warningMessage = bounds.formatWarningMessage(unitConfig, datePattern, language)
-        )
+        CheckpointValidationResult(isValid = true)
     }
 
     suspend fun saveCheckpoint(checkpoint: OdoCheckpointEntity): Result<Long> = withContext(Dispatchers.IO) {
@@ -90,58 +93,57 @@ class CheckpointRepository(private val db: AppDatabase) {
         }
         val now = System.currentTimeMillis()
         var savedId = checkpoint.id
-        db.withTransaction {
-            val vehicle = vehicleDao.getAllVehiclesList().find { it.id == checkpoint.vehicleId }
-            val existingCheckpoints = checkpointDao.getCheckpointsForVehicleList(checkpoint.vehicleId)
-            val oldCheckpoint = if (checkpoint.id > 0L) existingCheckpoints.find { it.id == checkpoint.id } else null
-            val otherCheckpoints = existingCheckpoints.filter { it.id != checkpoint.id }
-            val activeRecords = recordDao.getRecordsForVehicleList(checkpoint.vehicleId).filter { it.odometer > 0 }
-            val maxOtherTimestamp = maxOf(
-                otherCheckpoints.maxOfOrNull { it.timestamp } ?: 0L,
-                activeRecords.maxOfOrNull { it.timestamp } ?: 0L
-            )
+        try {
+            db.withTransaction {
+                val vehicle = vehicleDao.getAllVehiclesList().find { it.id == checkpoint.vehicleId }
+                val existingCheckpoints = checkpointDao.getCheckpointsForVehicleList(checkpoint.vehicleId)
+                val activeRecords = recordDao.getRecordsForVehicleList(checkpoint.vehicleId)
 
-            if (checkpoint.id == 0L) {
-                savedId = checkpointDao.insert(
-                    checkpoint.copy(createdAt = now, updatedAt = now)
+                val unitConfig = vehicle?.unitConfig() ?: VehicleUnitConfig.Default
+                val bounds = OdoTimelineBoundsResolver.resolveBounds(
+                    targetTimestamp = checkpoint.timestamp,
+                    enteredOdo = checkpoint.odometer,
+                    records = activeRecords,
+                    checkpoints = existingCheckpoints,
+                    vehicle = vehicle,
+                    excludingCheckpointId = checkpoint.id
                 )
-            } else {
-                checkpointDao.update(checkpoint.copy(updatedAt = now))
-            }
+                if (bounds.isBlocked) {
+                    val msg = bounds.formatErrorMessage(
+                        unitConfig = unitConfig,
+                        datePattern = FormatUtils.currentDateFormat,
+                        language = FormatUtils.currentLanguage
+                    ) ?: "ODO không hợp lệ so với các mốc trước/sau."
+                    throw IllegalArgumentException(msg)
+                }
 
-            if (vehicle != null) {
-                val wasPeakEditedDown = oldCheckpoint != null &&
-                    oldCheckpoint.odometer >= vehicle.currentOdo &&
-                    checkpoint.odometer < oldCheckpoint.odometer
-                if (checkpoint.odometer >= vehicle.currentOdo) {
-                    vehicleDao.update(
-                        vehicle.copy(
-                            currentOdo = checkpoint.odometer,
-                            lastOdoUpdatedAt = checkpoint.timestamp
-                        )
+                if (checkpoint.id == 0L) {
+                    savedId = checkpointDao.insert(
+                        checkpoint.copy(createdAt = now, updatedAt = now)
                     )
-                } else if (wasPeakEditedDown || checkpoint.timestamp >= maxOtherTimestamp) {
-                    val allCheckpointsNow = otherCheckpoints + checkpoint.copy(id = savedId)
-                    val peakCp = allCheckpointsNow.filter { it.odometer > 0 }
-                        .maxWithOrNull(compareBy<OdoCheckpointEntity> { it.odometer }.thenBy { it.timestamp })
-                    val peakRec = activeRecords
-                        .maxWithOrNull(compareBy<MaintenanceRecord> { it.odometer }.thenBy { it.timestamp })
-                    val remainingMax = maxOf(peakCp?.odometer ?: 0, peakRec?.odometer ?: 0)
-                    val peakTs = when {
-                        remainingMax == 0 -> vehicle.createdAt
-                        (peakCp?.odometer ?: 0) >= (peakRec?.odometer ?: 0) -> peakCp?.timestamp ?: checkpoint.timestamp
-                        else -> peakRec?.timestamp ?: checkpoint.timestamp
-                    }
+                } else {
+                    checkpointDao.update(checkpoint.copy(updatedAt = now))
+                }
+
+                val updatedCheckpoints = checkpointDao.getCheckpointsForVehicleList(checkpoint.vehicleId)
+                if (vehicle != null) {
+                    val (peakOdo, peakTs) = OdoTimelineBoundsResolver.resolveVehicleOdoState(
+                        records = activeRecords,
+                        checkpoints = updatedCheckpoints,
+                        fallbackCreatedAt = vehicle.createdAt
+                    )
                     vehicleDao.update(
                         vehicle.copy(
-                            currentOdo = remainingMax,
+                            currentOdo = peakOdo,
                             lastOdoUpdatedAt = peakTs
                         )
                     )
+                } else {
+                    vehicleDao.updateOdometerIfHigher(checkpoint.vehicleId, checkpoint.odometer, checkpoint.timestamp)
                 }
-            } else {
-                vehicleDao.updateOdometerIfHigher(checkpoint.vehicleId, checkpoint.odometer, checkpoint.timestamp)
             }
+        } catch (e: IllegalArgumentException) {
+            return@withContext Result.failure(e)
         }
         Result.success(savedId)
     }
@@ -177,16 +179,41 @@ class CheckpointRepository(private val db: AppDatabase) {
             Result.success(savedId)
         } else {
             val now = System.currentTimeMillis()
-            db.withTransaction {
-                val vehicle = vehicleDao.getAllVehiclesList().find { it.id == vehicleId }
-                if (vehicle != null) {
-                    vehicleDao.update(
-                        vehicle.copy(
-                            currentOdo = odometer,
-                            lastOdoUpdatedAt = timestamp.takeIf { it > 0L } ?: now
+            val effectiveTs = timestamp.takeIf { it > 0L } ?: now
+            try {
+                db.withTransaction {
+                    val vehicle = vehicleDao.getAllVehiclesList().find { it.id == vehicleId }
+                    if (odometer > 0) {
+                        val existingCheckpoints = checkpointDao.getCheckpointsForVehicleList(vehicleId)
+                        val existingRecords = recordDao.getRecordsForVehicleList(vehicleId)
+                        val bounds = OdoTimelineBoundsResolver.resolveBounds(
+                            targetTimestamp = effectiveTs,
+                            enteredOdo = odometer,
+                            records = existingRecords,
+                            checkpoints = existingCheckpoints,
+                            vehicle = vehicle
                         )
-                    )
+                        if (bounds.isBlocked) {
+                            val unitConfig = vehicle?.unitConfig() ?: VehicleUnitConfig.Default
+                            val msg = bounds.formatErrorMessage(
+                                unitConfig = unitConfig,
+                                datePattern = FormatUtils.currentDateFormat,
+                                language = FormatUtils.currentLanguage
+                            ) ?: "ODO không hợp lệ so với các mốc trước/sau."
+                            throw IllegalArgumentException(msg)
+                        }
+                    }
+                    if (vehicle != null) {
+                        vehicleDao.update(
+                            vehicle.copy(
+                                currentOdo = odometer,
+                                lastOdoUpdatedAt = effectiveTs
+                            )
+                        )
+                    }
                 }
+            } catch (e: IllegalArgumentException) {
+                return@withContext Result.failure(e)
             }
             Result.success(null)
         }
@@ -199,16 +226,11 @@ class CheckpointRepository(private val db: AppDatabase) {
             if (vehicle != null && checkpoint.odometer > 0 && checkpoint.odometer >= vehicle.currentOdo) {
                 val remainingCheckpoints = checkpointDao.getCheckpointsForVehicleList(checkpoint.vehicleId)
                 val remainingRecords = recordDao.getRecordsForVehicleList(checkpoint.vehicleId)
-                val peakCp = remainingCheckpoints.filter { it.odometer > 0 }
-                    .maxWithOrNull(compareBy<OdoCheckpointEntity> { it.odometer }.thenBy { it.timestamp })
-                val peakRec = remainingRecords.filter { it.odometer > 0 }
-                    .maxWithOrNull(compareBy<MaintenanceRecord> { it.odometer }.thenBy { it.timestamp })
-                val remainingMax = maxOf(peakCp?.odometer ?: 0, peakRec?.odometer ?: 0)
-                val peakTs = when {
-                    remainingMax == 0 -> vehicle.createdAt
-                    (peakCp?.odometer ?: 0) >= (peakRec?.odometer ?: 0) -> peakCp?.timestamp ?: vehicle.createdAt
-                    else -> peakRec?.timestamp ?: vehicle.createdAt
-                }
+                val (remainingMax, peakTs) = OdoTimelineBoundsResolver.resolveVehicleOdoState(
+                    records = remainingRecords,
+                    checkpoints = remainingCheckpoints,
+                    fallbackCreatedAt = vehicle.createdAt
+                )
                 vehicleDao.update(
                     vehicle.copy(
                         currentOdo = remainingMax,

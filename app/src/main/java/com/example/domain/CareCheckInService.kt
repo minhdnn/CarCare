@@ -7,8 +7,10 @@ import com.example.data.local.AppDatabase
 import com.example.data.model.MaintenanceRecord
 import com.example.data.model.MaintenanceScheduleRule
 import com.example.data.model.MaintenanceTaskTemplate
+import com.example.data.model.OdoCheckpointEntity
 import com.example.data.model.RecordTaskCrossRef
 import com.example.domain.model.UndoCareCheckInPayload
+import com.example.ui.common.FormatUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -29,8 +31,10 @@ object CareTaskHistoryCalculator {
     fun buildTaskHistories(
         tasks: List<MaintenanceTaskTemplate>,
         records: List<MaintenanceRecord>,
-        crossRefs: List<RecordTaskCrossRef>
+        crossRefs: List<RecordTaskCrossRef>,
+        checkpoints: List<OdoCheckpointEntity> = emptyList()
     ): Map<Long, CareTaskEffectiveHistory> {
+        val sanitized = OdoTimelineBoundsResolver.sanitizeTimeline(records, checkpoints)
         val recordById = records.associateBy { it.id }
         val crossRefsByTask = crossRefs.groupBy { it.taskTemplateId }
         val legacyByTask = records.filter { it.taskTemplateId != null }.groupBy { it.taskTemplateId!! }
@@ -50,10 +54,13 @@ object CareTaskHistoryCalculator {
                 compareByDescending<MaintenanceRecord> { it.timestamp }.thenByDescending { it.id }
             )
             val latest = sorted.firstOrNull()
+            val latestValidOdoRec = sorted.firstOrNull {
+                it.odometer > 0 && !sanitized.isRecordIgnored(it.id)
+            }
             task.id to CareTaskEffectiveHistory(
                 task = task,
                 lastPerformedAt = latest?.timestamp ?: task.lastPerformedAt,
-                lastPerformedOdo = latest?.odometer?.takeIf { it > 0 } ?: task.lastPerformedOdo,
+                lastPerformedOdo = latestValidOdoRec?.odometer ?: task.lastPerformedOdo,
                 historyRecords = sorted
             )
         }
@@ -203,50 +210,75 @@ class CareCheckInService(private val db: AppDatabase) {
         val insertedRecords = mutableListOf<MaintenanceRecord>()
         val checkpointDao = db.odoCheckpointDao()
 
-        db.withTransaction {
-            tasks.forEachIndexed { index, task ->
-                val taskCost = when {
-                    totalCost <= 0.0 -> 0.0
-                    splitCostEvenlyInCrossRef -> splitShare
-                    index == 0 -> totalCost
-                    else -> 0.0
-                }.coerceAtLeast(0.0)
-                val recordDraft = MaintenanceRecord(
-                    vehicleId = vehicleId,
-                    taskTemplateId = task.id,
-                    title = task.title,
-                    type = "CAR_CARE",
-                    iconKey = task.iconKey,
-                    cost = taskCost,
-                    timestamp = timestamp,
-                    odometer = odometer.coerceAtLeast(0),
-                    itemsDone = task.title,
-                    notes = notes.ifBlank { "Ghi nhận chăm sóc: ${task.title}" },
-                    location = defaultLoc,
-                    workType = "ROUTINE",
-                    primaryExpenseTagId = primaryExpenseTagId
-                )
-                val recId = recordDao.insert(recordDraft)
-                crossRefDao.insert(
-                    RecordTaskCrossRef(
-                        recordId = recId,
-                        taskTemplateId = task.id,
-                        allocatedCost = if (totalCost > 0.0) taskCost else null
+        try {
+            db.withTransaction {
+                if (odometer > 0) {
+                    val vehicle = vehicleDao.getAllVehiclesList().find { it.id == vehicleId }
+                    val existingRecords = recordDao.getRecordsForVehicleList(vehicleId)
+                    val existingCheckpoints = checkpointDao.getCheckpointsForVehicleList(vehicleId)
+                    val bounds = OdoTimelineBoundsResolver.resolveBounds(
+                        targetTimestamp = timestamp,
+                        enteredOdo = odometer,
+                        records = existingRecords,
+                        checkpoints = existingCheckpoints,
+                        vehicle = vehicle
                     )
-                )
-
-                val existingTime = task.lastPerformedAt ?: 0L
-                if (timestamp >= existingTime) {
-                    val effectiveOdo = if (odometer > 0) odometer else (task.lastPerformedOdo ?: 0)
-                    taskDao.updateLastPerformed(task.id, timestamp, effectiveOdo)
+                    if (bounds.isBlocked) {
+                        val msg = bounds.formatErrorMessage(
+                            unitConfig = FormatUtils.currentUnitConfig,
+                            datePattern = FormatUtils.currentDateFormat,
+                            language = FormatUtils.currentLanguage
+                        ) ?: "ODO không hợp lệ so với các mốc trước/sau."
+                        throw IllegalArgumentException(msg)
+                    }
                 }
 
-                insertedRecords.add(recordDraft.copy(id = recId))
-            }
+                tasks.forEachIndexed { index, task ->
+                    val taskCost = when {
+                        totalCost <= 0.0 -> 0.0
+                        splitCostEvenlyInCrossRef -> splitShare
+                        index == 0 -> totalCost
+                        else -> 0.0
+                    }.coerceAtLeast(0.0)
+                    val recordDraft = MaintenanceRecord(
+                        vehicleId = vehicleId,
+                        taskTemplateId = task.id,
+                        title = task.title,
+                        type = "CAR_CARE",
+                        iconKey = task.iconKey,
+                        cost = taskCost,
+                        timestamp = timestamp,
+                        odometer = odometer.coerceAtLeast(0),
+                        itemsDone = task.title,
+                        notes = notes.ifBlank { "Ghi nhận chăm sóc: ${task.title}" },
+                        location = defaultLoc,
+                        workType = "ROUTINE",
+                        primaryExpenseTagId = primaryExpenseTagId
+                    )
+                    val recId = recordDao.insert(recordDraft)
+                    crossRefDao.insert(
+                        RecordTaskCrossRef(
+                            recordId = recId,
+                            taskTemplateId = task.id,
+                            allocatedCost = if (totalCost > 0.0) taskCost else null
+                        )
+                    )
 
-            if (odometer > 0) {
-                vehicleDao.updateOdometerIfHigher(vehicleId, odometer, timestamp)
+                    val existingTime = task.lastPerformedAt ?: 0L
+                    if (timestamp >= existingTime) {
+                        val effectiveOdo = if (odometer > 0) odometer else (task.lastPerformedOdo ?: 0)
+                        taskDao.updateLastPerformed(task.id, timestamp, effectiveOdo)
+                    }
+
+                    insertedRecords.add(recordDraft.copy(id = recId))
+                }
+
+                if (odometer > 0) {
+                    vehicleDao.updateOdometerIfHigher(vehicleId, odometer, timestamp)
+                }
             }
+        } catch (e: IllegalArgumentException) {
+            return@withContext Result.failure(e)
         }
 
         val primaryInsertedRecord = insertedRecords.first()
@@ -291,36 +323,34 @@ class CareCheckInService(private val db: AppDatabase) {
             }
 
             val remainingRecords = recordDao.getRecordsForVehicleList(vehicleId)
+            val remainingCheckpoints = checkpointDao.getCheckpointsForVehicleList(vehicleId)
             val remainingCrossRefs = crossRefDao.getAllCrossRefsList()
             val allTasks = taskDao.getAllTaskTemplatesList()
             val impactedTasks = allTasks.filter { it.id in payload.taskTemplateIds }
             val histories = CareTaskHistoryCalculator.buildTaskHistories(
                 tasks = impactedTasks,
                 records = remainingRecords,
-                crossRefs = remainingCrossRefs
+                crossRefs = remainingCrossRefs,
+                checkpoints = remainingCheckpoints
             )
             for (task in impactedTasks) {
-                val latest = histories[task.id]?.historyRecords?.firstOrNull()
+                val history = histories[task.id]
+                val latest = history?.historyRecords?.firstOrNull()
+                val latestValidOdo = history?.lastPerformedOdo?.takeIf { latest != null && it > 0 }
                 taskDao.update(
                     task.copy(
                         lastPerformedAt = latest?.timestamp,
-                        lastPerformedOdo = latest?.odometer?.takeIf { it > 0 }
+                        lastPerformedOdo = latestValidOdo
                     )
                 )
             }
 
             if (vehicle != null && maxUndoneOdo > 0 && maxUndoneOdo >= vehicle.currentOdo) {
-                val remainingCheckpoints = checkpointDao.getCheckpointsForVehicleList(vehicleId)
-                val peakRec = remainingRecords.filter { it.odometer > 0 }
-                    .maxWithOrNull(compareBy<MaintenanceRecord> { it.odometer }.thenBy { it.timestamp })
-                val peakCp = remainingCheckpoints.filter { it.odometer > 0 }
-                    .maxWithOrNull(compareBy<com.example.data.model.OdoCheckpointEntity> { it.odometer }.thenBy { it.timestamp })
-                val peakOdo = maxOf(peakRec?.odometer ?: 0, peakCp?.odometer ?: 0)
-                val peakTs = when {
-                    peakOdo == 0 -> vehicle.createdAt
-                    (peakCp?.odometer ?: 0) >= (peakRec?.odometer ?: 0) -> peakCp?.timestamp ?: vehicle.createdAt
-                    else -> peakRec?.timestamp ?: vehicle.createdAt
-                }
+                val (peakOdo, peakTs) = OdoTimelineBoundsResolver.resolveVehicleOdoState(
+                    records = remainingRecords,
+                    checkpoints = remainingCheckpoints,
+                    fallbackCreatedAt = vehicle.createdAt
+                )
                 vehicleDao.update(
                     vehicle.copy(
                         currentOdo = peakOdo,

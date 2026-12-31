@@ -42,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.OdoCheckpointEntity
@@ -72,6 +73,7 @@ import com.example.ui.theme.carCareColors
 fun OdoCheckpointDialog(
     activeVehicle: Vehicle?,
     checkpoints: List<OdoCheckpointEntity>,
+    ignoredCheckpointIds: Set<Long> = emptySet(),
     latestCheckIn: LatestOdoCheckIn? = null,
     onValidateCheckpoint: suspend (odometer: Int, timestamp: Long, excludingId: Long) -> CheckpointValidationResult,
     onSaveCheckpoint: (OdoCheckpointEntity) -> Unit,
@@ -87,7 +89,7 @@ fun OdoCheckpointDialog(
     val colors = MaterialTheme.carCareColors
 
     val vehicleId = activeVehicle?.id ?: 0L
-    val effectiveOdo = maxOf(activeVehicle?.currentOdo ?: 0, latestCheckIn?.odometer ?: 0)
+    val effectiveOdo = latestCheckIn?.odometer ?: (activeVehicle?.currentOdo ?: 0)
     val todayDateStr = remember(datePattern, language) {
         FormatUtils.formatDate(System.currentTimeMillis(), datePattern, language)
     }
@@ -388,8 +390,10 @@ fun OdoCheckpointDialog(
                     }
                 )
             } else {
-                sortedCheckpoints.forEachIndexed { idx, cp ->
-                    val isNewest = idx == 0
+                val newestValidCheckpointId = sortedCheckpoints.firstOrNull { it.id !in ignoredCheckpointIds }?.id
+                sortedCheckpoints.forEach { cp ->
+                    val isIgnored = cp.id in ignoredCheckpointIds
+                    val isNewest = cp.id == newestValidCheckpointId
                     Surface(
                         shape = AppUiTokens.InnerCardShape,
                         color = colors.surfaceSecondary,
@@ -417,12 +421,25 @@ fun OdoCheckpointDialog(
                                             ?: if (isVi) "Check-in ODO" else "ODO Check-in",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = colors.textPrimary,
+                                        color = if (isIgnored) colors.textTertiary else colors.textPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (isNewest) {
+                                    if (isIgnored) {
+                                        Surface(
+                                            shape = AppUiTokens.ChipShape,
+                                            color = colors.surfaceHighest
+                                        ) {
+                                            Text(
+                                                text = if (isVi) "Bị bỏ qua" else "Ignored",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.textTertiary,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    } else if (isNewest) {
                                         Surface(
                                             shape = AppUiTokens.ChipShape,
                                             color = colors.mint.copy(alpha = if (colors.isDark) 0.18f else 0.14f)
@@ -437,12 +454,25 @@ fun OdoCheckpointDialog(
                                         }
                                     }
                                 }
-                                Text(
-                                    text = "${FormatUtils.formatKm(cp.odometer, unitConfig, language)} • ${FormatUtils.formatDate(cp.timestamp, datePattern, language)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = MonoFontFamily,
-                                    color = colors.accentBlue
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = FormatUtils.formatKm(cp.odometer, unitConfig, language),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            textDecoration = if (isIgnored) TextDecoration.LineThrough else TextDecoration.None
+                                        ),
+                                        fontFamily = MonoFontFamily,
+                                        color = if (isIgnored) colors.textTertiary else colors.accentBlue
+                                    )
+                                    Text(
+                                        text = "• ${FormatUtils.formatDate(cp.timestamp, datePattern, language)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = MonoFontFamily,
+                                        color = if (isIgnored) colors.textTertiary else colors.accentBlue
+                                    )
+                                }
                                 if (!cp.note.isNullOrBlank()) {
                                     Text(
                                         text = cp.note,
@@ -566,7 +596,7 @@ fun OdoCheckpointDialog(
                     val sample = FormatUtils.formatPlainInteger(60500, unitConfig, language)
                     Text(if (isVi) "Ví dụ: $sample" else "e.g. $sample")
                 },
-                isError = odoFieldError != null,
+                isError = odoFieldError != null || (!validationResult.isValid && !validationResult.errorMessage.isNullOrBlank()),
                 supportingText = odoFieldError?.let { { Text(it, color = colors.racingRed) } },
                 leadingIcon = {
                     Icon(

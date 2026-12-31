@@ -21,15 +21,17 @@ object OdoCheckInResolver {
         checkpoints: List<OdoCheckpointEntity>,
         records: List<MaintenanceRecord>
     ): LatestOdoCheckIn? {
-        val latestCp = checkpoints
-            .filter { it.odometer > 0 }
+        val sanitized = OdoTimelineBoundsResolver.sanitizeTimeline(
+            records = records,
+            checkpoints = checkpoints
+        )
+        val latestCp = sanitized.validCheckpoints
             .maxWithOrNull(
                 compareBy<OdoCheckpointEntity> { it.timestamp }
                     .thenBy { it.odometer }
                     .thenBy { it.id }
             )
-        val peakRec = records
-            .filter { it.odometer > 0 }
+        val peakRec = sanitized.validRecords
             .maxWithOrNull(
                 compareBy<MaintenanceRecord> { it.odometer }
                     .thenByDescending { it.timestamp }

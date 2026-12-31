@@ -12,6 +12,7 @@ import com.example.domain.model.FuelYearSpendBar
 import com.example.domain.model.MonthSpendBar
 import java.util.Calendar
 import java.util.TimeZone
+import kotlin.math.roundToLong
 
 enum class FuelAnchorMode(val label: String) {
     MAINTENANCE("Mốc bảo dưỡng"),
@@ -21,7 +22,8 @@ enum class FuelAnchorMode(val label: String) {
 
 enum class FuelAnchorSource {
     MAINTENANCE,
-    CHECKPOINT
+    CHECKPOINT,
+    FUEL
 }
 
 data class FuelAnchorPoint(
@@ -69,6 +71,42 @@ object FuelIntervalMeasurementUseCase {
         return startDay to (startDay + maxDay - 1)
     }
 
+    private fun monthKeyForEpochDay(epochDay: Long): Int {
+        val utc = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+        utc.timeInMillis = epochDay * DAY_MS_LONG + (DAY_MS_LONG / 2L)
+        return utc.get(Calendar.YEAR) * 12 + utc.get(Calendar.MONTH)
+    }
+
+    /**
+     * Estimates recent daily fuel spend from up to 5 most recent closed intervals
+     * (ignoring gaps > 90 days so long inactive periods do not distort the pace).
+     */
+    private fun estimateRecentDailyCost(
+        sortedFuel: List<MaintenanceRecord>,
+        epochDays: LongArray,
+        maxIntervals: Int = 5
+    ): Double? {
+        if (sortedFuel.size < 2) return null
+        var closedCost = 0.0
+        var closedDays = 0L
+        var used = 0
+        for (i in sortedFuel.size - 2 downTo 0) {
+            val gapDays = epochDays[i + 1] - epochDays[i]
+            val cost = sortedFuel[i].cost
+            if (gapDays in 1L..90L && cost > 0.0) {
+                closedCost += cost
+                closedDays += gapDays
+                used++
+                if (used >= maxIntervals) break
+            }
+        }
+        return if (closedDays > 0L && closedCost > 0.0) {
+            closedCost / closedDays.toDouble()
+        } else {
+            null
+        }
+    }
+
     fun effectiveLiters(rec: MaintenanceRecord): Double {
         val explicitLiters = rec.fuelLiters ?: 0.0
         if (explicitLiters > 0.0) return explicitLiters
@@ -90,9 +128,15 @@ object FuelIntervalMeasurementUseCase {
         language: AppLanguage = FormatUtils.currentLanguage,
         datePattern: DateFormatPattern = FormatUtils.currentDateFormat
     ): List<FuelAnchorPoint> {
+        val sanitized = OdoTimelineBoundsResolver.sanitizeTimeline(allRecords, checkpoints)
         val maintAnchors = if (anchorMode == FuelAnchorMode.MAINTENANCE || anchorMode == FuelAnchorMode.COMBINED) {
             allRecords
-                .filter { it.type != "FUEL" && it.type != "INSURANCE" && it.odometer > 0 }
+                .filter {
+                    it.type != "FUEL" &&
+                        it.type != "INSURANCE" &&
+                        it.odometer > 0 &&
+                        !sanitized.isRecordIgnored(it.id)
+                }
                 .map { rec ->
                     FuelAnchorPoint(
                         key = "M_${rec.id}",
@@ -114,7 +158,7 @@ object FuelIntervalMeasurementUseCase {
                 "ODO Checkpoint"
             }
             checkpoints
-                .filter { it.odometer > 0 }
+                .filter { it.odometer > 0 && !sanitized.isCheckpointIgnored(it.id) }
                 .map { cp ->
                     FuelAnchorPoint(
                         key = "C_${cp.id}",
@@ -129,7 +173,33 @@ object FuelIntervalMeasurementUseCase {
                 }
         } else emptyList()
 
-        return (maintAnchors + checkpointAnchors)
+        val fuelAnchors = if (anchorMode == FuelAnchorMode.COMBINED) {
+            val defaultFuelTitle = if (language == AppLanguage.VI) "Đổ xăng / Sạc" else "Refuel / Charge"
+            allRecords
+                .filter {
+                    it.type == "FUEL" &&
+                        it.odometer > 0 &&
+                        !sanitized.isRecordIgnored(it.id)
+                }
+                .map { rec ->
+                    val baseTitle = rec.title.trim().ifBlank { defaultFuelTitle }
+                    val displayTitle = rec.location.trim().takeIf { it.isNotEmpty() }
+                        ?.let { "$baseTitle • $it" }
+                        ?: baseTitle
+                    FuelAnchorPoint(
+                        key = "F_${rec.id}",
+                        source = FuelAnchorSource.FUEL,
+                        sourceId = rec.id,
+                        timestamp = rec.timestamp,
+                        odometer = rec.odometer,
+                        title = displayTitle,
+                        subtitle = FormatUtils.formatDate(rec.timestamp, datePattern, language),
+                        record = rec
+                    )
+                }
+        } else emptyList()
+
+        return (maintAnchors + checkpointAnchors + fuelAnchors)
             .sortedWith(compareBy<FuelAnchorPoint> { it.timestamp }.thenBy { it.odometer })
     }
 
@@ -167,15 +237,21 @@ object FuelIntervalMeasurementUseCase {
             } else null
         }
 
-        val anchorSummary = computeAnchorIntervalConsumption(
+        val anchorInterval = computeAnchorIntervalConsumption(
             allRecords = records,
             checkpoints = checkpoints,
             anchorMode = anchorMode,
             language = language,
             datePattern = datePattern,
             unitConfig = unitConfig
-        ).baseSummary
-        val hasValidAnchorResult = anchorSummary.distanceKm > 0 &&
+        )
+        val anchorSummary = anchorInterval.baseSummary
+        val hasNonFuelOnlyAnchorPair = anchorInterval.startAnchor != null &&
+            anchorInterval.endAnchor != null &&
+            !(anchorInterval.startAnchor.source == FuelAnchorSource.FUEL &&
+                anchorInterval.endAnchor.source == FuelAnchorSource.FUEL)
+        val hasValidAnchorResult = hasNonFuelOnlyAnchorPair &&
+            anchorSummary.distanceKm > 0 &&
             (anchorSummary.costPerKm != null || anchorSummary.litersPer100Km != null)
 
         val avgLiters100Km: Double?
@@ -193,6 +269,7 @@ object FuelIntervalMeasurementUseCase {
             segments = anchorSummary.matchingFuelIntervalsCount
             isAnchorBased = true
         } else {
+            val sanitized = OdoTimelineBoundsResolver.sanitizeTimeline(records, checkpoints)
             val sortedByChronology = fuelRecords
                 .sortedWith(compareBy<MaintenanceRecord> { it.timestamp }.thenBy { it.odometer }.thenBy { it.id })
 
@@ -211,50 +288,45 @@ object FuelIntervalMeasurementUseCase {
             for (rec in sortedByChronology) {
                 val liters = effectiveLiters(rec)
                 val cost = effectiveCost(rec)
+                val effectiveRecOdo = if (sanitized.isRecordIgnored(rec.id)) 0 else rec.odometer
 
                 if (baselineOdoCost == null) {
-                    if (rec.odometer > 0) {
-                        baselineOdoCost = rec.odometer
+                    if (effectiveRecOdo > 0) {
+                        baselineOdoCost = effectiveRecOdo
                         accumulatedCost = 0.0
                     }
                 } else {
                     accumulatedCost += cost
-                    if (rec.odometer > baselineOdoCost) {
-                        val deltaKm = rec.odometer - baselineOdoCost
+                    if (effectiveRecOdo > baselineOdoCost) {
+                        val deltaKm = effectiveRecOdo - baselineOdoCost
                         if (accumulatedCost > 0.0) {
                             trackedKmForCost += deltaKm
                             trackedCostTotal += accumulatedCost
                             costSegments++
                         }
-                        baselineOdoCost = rec.odometer
-                        accumulatedCost = 0.0
-                    } else if (rec.odometer in 1 until baselineOdoCost) {
-                        baselineOdoCost = rec.odometer
+                        baselineOdoCost = effectiveRecOdo
                         accumulatedCost = 0.0
                     }
                 }
 
                 if (baselineOdoLiters == null) {
-                    if (rec.odometer > 0) {
-                        baselineOdoLiters = rec.odometer
+                    if (effectiveRecOdo > 0) {
+                        baselineOdoLiters = effectiveRecOdo
                         accumulatedLiters = 0.0
                     }
                 } else {
                     if (liters > 0.0) {
                         accumulatedLiters += liters
-                        if (rec.odometer > baselineOdoLiters) {
-                            val deltaKm = rec.odometer - baselineOdoLiters
+                        if (effectiveRecOdo > baselineOdoLiters) {
+                            val deltaKm = effectiveRecOdo - baselineOdoLiters
                             trackedKmForLiters += deltaKm
                             trackedLitersTotal += accumulatedLiters
                             literSegments++
-                            baselineOdoLiters = rec.odometer
-                            accumulatedLiters = 0.0
-                        } else if (rec.odometer in 1 until baselineOdoLiters) {
-                            baselineOdoLiters = rec.odometer
+                            baselineOdoLiters = effectiveRecOdo
                             accumulatedLiters = 0.0
                         }
-                    } else if (rec.odometer > 0) {
-                        baselineOdoLiters = rec.odometer
+                    } else if (effectiveRecOdo > baselineOdoLiters) {
+                        baselineOdoLiters = effectiveRecOdo
                         accumulatedLiters = 0.0
                     }
                 }
@@ -420,6 +492,7 @@ object FuelIntervalMeasurementUseCase {
         val cutoffShiftedIn = DoubleArray(count)
         val cutoffShiftedOut = DoubleArray(count)
         val hasCutoffSplit = BooleanArray(count)
+        val isProvisional = BooleanArray(count)
 
         if (fuelRecords.isNotEmpty()) {
             val sortedFuel = fuelRecords.sortedBy { it.timestamp }
@@ -432,6 +505,8 @@ object FuelIntervalMeasurementUseCase {
                 monthKeys[i] = itemCal.get(Calendar.YEAR) * 12 + itemCal.get(Calendar.MONTH)
                 epochDays[i] = toEpochDay(itemCal)
             }
+
+            val recentDailyCost = estimateRecentDailyCost(sortedFuel, epochDays)
 
             for (i in 0 until n) {
                 val rec = sortedFuel[i]
@@ -477,6 +552,52 @@ object FuelIntervalMeasurementUseCase {
                         proratedFuelBuckets[srcIdx] += rec.cost
                         proratedLitersBuckets[srcIdx] += liters
                     }
+                } else if (i == n - 1 && rec.cost > 0.0) {
+                    // Open latest fill-up without a subsequent fill: project across days using recent pace
+                    val estimatedDays = if (recentDailyCost != null && recentDailyCost > 0.0) {
+                        (rec.cost / recentDailyCost).roundToLong().coerceIn(1L, 90L)
+                    } else {
+                        null
+                    }
+                    if (estimatedDays != null) {
+                        val intervalStartDay = epochDays[i] + 1L
+                        val intervalEndDay = epochDays[i] + estimatedDays
+                        val totalDays = estimatedDays.toDouble()
+                        val endKey = monthKeyForEpochDay(intervalEndDay)
+
+                        for (mk in srcKey..endKey) {
+                            val y = mk / 12
+                            val m = mk % 12
+                            val (mStartDay, mEndDay) = monthBoundsEpochDays(y, m)
+                            val overlapStart = maxOf(intervalStartDay, mStartDay)
+                            val overlapEnd = minOf(intervalEndDay, mEndDay)
+                            if (overlapEnd >= overlapStart) {
+                                val overlapDays = (overlapEnd - overlapStart + 1L).toDouble()
+                                val fraction = overlapDays / totalDays
+                                val shareCost = rec.cost * fraction
+                                val shareLiters = liters * fraction
+
+                                val targetIdx = keys.indexOf(mk)
+                                if (targetIdx >= 0) {
+                                    proratedFuelBuckets[targetIdx] += shareCost
+                                    proratedLitersBuckets[targetIdx] += shareLiters
+                                    isProvisional[targetIdx] = true
+                                    if (mk != srcKey) {
+                                        cutoffShiftedIn[targetIdx] += shareCost
+                                        hasCutoffSplit[targetIdx] = true
+                                    }
+                                }
+                                if (mk != srcKey && srcIdx >= 0) {
+                                    cutoffShiftedOut[srcIdx] += shareCost
+                                    hasCutoffSplit[srcIdx] = true
+                                }
+                            }
+                        }
+                    } else if (srcIdx >= 0) {
+                        proratedFuelBuckets[srcIdx] += rec.cost
+                        proratedLitersBuckets[srcIdx] += liters
+                        isProvisional[srcIdx] = true
+                    }
                 } else if (srcIdx >= 0) {
                     proratedFuelBuckets[srcIdx] += rec.cost
                     proratedLitersBuckets[srcIdx] += liters
@@ -500,7 +621,8 @@ object FuelIntervalMeasurementUseCase {
                 daysInMonth = daysInMonths[idx],
                 cutoffShiftedInAmount = cutoffShiftedIn[idx],
                 cutoffShiftedOutAmount = cutoffShiftedOut[idx],
-                hasCutoffSplit = hasCutoffSplit[idx]
+                hasCutoffSplit = hasCutoffSplit[idx],
+                isProratedProvisional = isProvisional[idx]
             )
         }
     }
@@ -537,7 +659,9 @@ object FuelIntervalMeasurementUseCase {
                 proratedFuelAmount = monthlyBars.sumOf { it.proratedFuelAmount },
                 proratedFuelLiters = monthlyBars.sumOf { it.proratedFuelLiters },
                 activeMonthsCount = monthlyBars.count { it.proratedFuelAmount > 0.0 },
-                fillCount = yearRecordsCount
+                fillCount = yearRecordsCount,
+                hasProvisionalMonths = monthlyBars.any { it.isProratedProvisional && it.proratedFuelAmount > 0.0 },
+                finalizedMonthsCount = monthlyBars.count { it.proratedFuelAmount > 0.0 && !it.isProratedProvisional }
             )
         }
     }
@@ -671,8 +795,14 @@ object FuelIntervalMeasurementUseCase {
         val eligibleAsc = buildAnchorPoints(allRecords, checkpoints, anchorMode, language, datePattern)
         val eligibleDesc = eligibleAsc.reversed()
 
+        val sanitized = OdoTimelineBoundsResolver.sanitizeTimeline(allRecords, checkpoints)
         val eligibleMaintRecords = allRecords
-            .filter { it.type != "FUEL" && it.type != "INSURANCE" && it.odometer > 0 }
+            .filter {
+                it.type != "FUEL" &&
+                    it.type != "INSURANCE" &&
+                    it.odometer > 0 &&
+                    !sanitized.isRecordIgnored(it.id)
+            }
             .sortedWith(compareByDescending<MaintenanceRecord> { it.timestamp }.thenByDescending { it.odometer })
 
         if (eligibleAsc.size < 2) {

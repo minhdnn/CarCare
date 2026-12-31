@@ -208,7 +208,7 @@ class CarCareExtendedEdgeCasesTest {
             timeZone = tz
         )
         assertTrue(outOfBounds.formatWarningMessage(VehicleUnitConfig.Default, DateFormatPattern.DMY, AppLanguage.VI)!!.contains("9.900 km"))
-        assertTrue(outOfBounds.formatWarningMessage(VehicleUnitConfig.Default, DateFormatPattern.MDY, AppLanguage.EN)!!.contains("lower than"))
+        assertTrue(outOfBounds.formatWarningMessage(VehicleUnitConfig.Default, DateFormatPattern.MDY, AppLanguage.EN)!!.contains("less than or equal to"))
     }
 
     @Test

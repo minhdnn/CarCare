@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,11 +22,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -77,6 +76,7 @@ import com.example.ui.common.ChartBarTopLabelsRow
 import com.example.ui.common.ChartSelectedBanner
 import com.example.ui.common.CompactSearchTextField
 import com.example.ui.common.FormatUtils
+import com.example.ui.common.IgnoredOdoInlineText
 import com.example.ui.common.LucideIcons
 import com.example.ui.common.QuickChoicePill
 import com.example.ui.common.SelectionBottomSheet
@@ -139,7 +139,8 @@ fun CostAnalyticsSubTab(
     onStepYear: (Int) -> Unit,
     sixMonthsData: List<MonthSpendBar>,
     onEditRecord: (MaintenanceRecord) -> Unit,
-    onExportCsvClick: () -> Unit
+    onExportCsvClick: () -> Unit,
+    ignoredRecordIds: Set<Long> = emptySet()
 ) {
     var popupCategory by remember { mutableStateOf<PrimaryExpenseCategory?>(null) }
     var popupInitialSubItemKey by remember { mutableStateOf<String?>(null) }
@@ -261,6 +262,7 @@ fun CostAnalyticsSubTab(
             periodLabel = analytics.periodLabel,
             accentColor = catColor,
             initialSubItemKey = popupInitialSubItemKey,
+            ignoredRecordIds = ignoredRecordIds,
             onEditRecord = onEditRecord,
             onDismiss = {
                 popupCategory = null
@@ -965,6 +967,7 @@ private fun CategoryHistoryPopupDialog(
     periodLabel: String,
     accentColor: Color,
     initialSubItemKey: String?,
+    ignoredRecordIds: Set<Long> = emptySet(),
     onEditRecord: (MaintenanceRecord) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1146,17 +1149,49 @@ private fun CategoryHistoryPopupDialog(
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            Text(
-                                                text = buildString {
-                                                    append(FormatUtils.formatDate(rec.timestamp, datePattern, language))
-                                                    if (rec.odometer > 0) append(" • ${FormatUtils.formatKm(rec.odometer, unitCfg, language)}")
-                                                    if (rec.location.isNotBlank()) append(" • ${rec.location}")
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.textSecondary,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            if (rec.odometer > 0 && rec.id in ignoredRecordIds) {
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "${FormatUtils.formatDate(rec.timestamp, datePattern, language)} •",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.textSecondary,
+                                                        maxLines = 1,
+                                                        modifier = Modifier.align(Alignment.CenterVertically)
+                                                    )
+                                                    IgnoredOdoInlineText(
+                                                        odometer = rec.odometer,
+                                                        unitConfig = unitCfg,
+                                                        language = language,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        modifier = Modifier.align(Alignment.CenterVertically)
+                                                    )
+                                                    if (rec.location.isNotBlank()) {
+                                                        Text(
+                                                            text = "• ${rec.location}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = colors.textSecondary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.align(Alignment.CenterVertically)
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                Text(
+                                                    text = buildString {
+                                                        append(FormatUtils.formatDate(rec.timestamp, datePattern, language))
+                                                        if (rec.odometer > 0) append(" • ${FormatUtils.formatKm(rec.odometer, unitCfg, language)}")
+                                                        if (rec.location.isNotBlank()) append(" • ${rec.location}")
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textSecondary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                             val extraDetail = listOfNotNull(
                                                 rec.itemsDone.takeIf { it.isNotBlank() && it != rec.title && it != displayTitle },
                                                 rec.notes.takeIf { it.isNotBlank() }

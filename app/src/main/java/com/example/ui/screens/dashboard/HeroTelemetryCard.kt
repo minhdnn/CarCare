@@ -76,7 +76,7 @@ internal fun HeroTelemetryCard(
     val unitCfg = vehicle?.unitConfig() ?: LocalVehicleUnitConfig.current
     val isVi = strings.isVietnamese()
     val isDark = colors.isDark
-    val effectiveOdo = maxOf(vehicle?.currentOdo ?: 0, latestOdoCheckIn?.odometer ?: 0)
+    val effectiveOdo = latestOdoCheckIn?.odometer ?: (vehicle?.currentOdo ?: 0)
     val heroShape = RoundedCornerShape(22.dp)
     val heroAccent = if (isDark) {
         lerp(carColor, colors.accentBlue, 0.35f)

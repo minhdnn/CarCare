@@ -5,24 +5,22 @@ import com.example.data.backup.BackupManager
 import com.example.data.backup.BackupPreferences
 import com.example.data.defaults.HondaCityMaintenanceDefaults
 import com.example.data.local.AppDatabase
-import com.example.data.model.ExpenseLabelEntity
-import com.example.data.model.ExpenseTagDefaultMappingEntity
-import com.example.data.model.ExpenseTagEntity
 import com.example.data.model.ExpenseTagSystemKeys
 import com.example.data.model.MaintenanceRecord
 import com.example.data.model.MaintenanceScheduleRule
 import com.example.data.model.MaintenanceTaskTemplate
 import com.example.data.model.MappingScopeType
-import com.example.data.model.OdoCheckpointEntity
 import com.example.data.model.RecordSecondaryLabelCrossRef
 import com.example.data.model.RecordTaskCrossRef
-import com.example.data.model.TagNormalizer
 import com.example.data.model.Vehicle
 import com.example.data.model.VehicleChecklistLog
+import com.example.data.model.VehicleUnitConfig
 import com.example.domain.CareTaskHistoryCalculator
 import com.example.domain.CarCareCleanupPolicy
 import com.example.domain.CarCareSeeder
 import com.example.domain.MaintenanceScheduleSyncService
+import com.example.domain.OdoTimelineBoundsResolver
+import com.example.ui.common.FormatUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -285,6 +283,11 @@ class CarCareRepository(private val db: AppDatabase) {
 
         var recordId = 0L
         db.withTransaction {
+            validateRecordOdoInDb(
+                vehicleId = vehicleId,
+                odometer = odometer,
+                timestamp = timestamp
+            )
             recordId = recordDao.insert(record)
             recordTaskCrossRefDao.insert(
                 RecordTaskCrossRef(
@@ -309,20 +312,51 @@ class CarCareRepository(private val db: AppDatabase) {
         recordId
     }
 
+    private suspend fun validateRecordOdoInDb(
+        vehicleId: Long,
+        odometer: Int,
+        timestamp: Long,
+        excludingRecordId: Long = 0L,
+        oldRecord: MaintenanceRecord? = null
+    ) {
+        if (odometer <= 0) return
+        if (oldRecord != null &&
+            oldRecord.odometer == odometer &&
+            OdoTimelineBoundsResolver.dayKey(oldRecord.timestamp) == OdoTimelineBoundsResolver.dayKey(timestamp)
+        ) {
+            return
+        }
+        val vehicle = vehicleDao.getAllVehiclesList().find { it.id == vehicleId }
+        val existingRecords = recordDao.getRecordsForVehicleList(vehicleId)
+        val existingCheckpoints = checkpointDao.getCheckpointsForVehicleList(vehicleId)
+        val bounds = OdoTimelineBoundsResolver.resolveBounds(
+            targetTimestamp = timestamp,
+            enteredOdo = odometer,
+            records = existingRecords,
+            checkpoints = existingCheckpoints,
+            vehicle = vehicle,
+            excludingRecordId = excludingRecordId
+        )
+        if (bounds.isBlocked) {
+            val unitConfig = vehicle?.unitConfig() ?: VehicleUnitConfig.Default
+            val msg = bounds.formatErrorMessage(
+                unitConfig = unitConfig,
+                datePattern = FormatUtils.currentDateFormat,
+                language = FormatUtils.currentLanguage
+            ) ?: "ODO không hợp lệ so với các mốc trước/sau."
+            throw IllegalArgumentException(msg)
+        }
+    }
+
     private suspend fun recalculateVehicleOdoFromSourcesInDb(vehicleId: Long) {
         val vehicle = vehicleDao.getAllVehiclesList().find { it.id == vehicleId } ?: return
         val remainingRecords = recordDao.getRecordsForVehicleList(vehicleId)
         val remainingCheckpoints = checkpointDao.getCheckpointsForVehicleList(vehicleId)
-        val peakRec = remainingRecords.filter { it.odometer > 0 }
-            .maxWithOrNull(compareBy<MaintenanceRecord> { it.odometer }.thenBy { it.timestamp })
-        val peakCp = remainingCheckpoints.filter { it.odometer > 0 }
-            .maxWithOrNull(compareBy<OdoCheckpointEntity> { it.odometer }.thenBy { it.timestamp })
-        val peakOdo = maxOf(peakRec?.odometer ?: 0, peakCp?.odometer ?: 0)
-        val peakTs = when {
-            peakOdo == 0 -> vehicle.createdAt
-            (peakCp?.odometer ?: 0) >= (peakRec?.odometer ?: 0) -> peakCp?.timestamp ?: vehicle.createdAt
-            else -> peakRec?.timestamp ?: vehicle.createdAt
-        }
+        val (peakOdo, peakTs) = OdoTimelineBoundsResolver.resolveVehicleOdoState(
+            records = remainingRecords,
+            checkpoints = remainingCheckpoints,
+            fallbackCreatedAt = vehicle.createdAt
+        )
         vehicleDao.update(
             vehicle.copy(
                 currentOdo = peakOdo,
@@ -334,6 +368,13 @@ class CarCareRepository(private val db: AppDatabase) {
     suspend fun insertRecord(record: MaintenanceRecord): Long = withContext(Dispatchers.IO) {
         var id = 0L
         db.withTransaction {
+            if (record.deletedAt == null) {
+                validateRecordOdoInDb(
+                    vehicleId = record.vehicleId,
+                    odometer = record.odometer,
+                    timestamp = record.timestamp
+                )
+            }
             id = recordDao.insert(record)
             if (record.odometer > 0 && record.deletedAt == null) {
                 vehicleDao.updateOdometerIfHigher(record.vehicleId, record.odometer, record.timestamp)
@@ -363,6 +404,15 @@ class CarCareRepository(private val db: AppDatabase) {
     suspend fun updateRecord(record: MaintenanceRecord) = withContext(Dispatchers.IO) {
         db.withTransaction {
             val oldRecord = recordDao.getRecordById(record.id)
+            if (record.deletedAt == null) {
+                validateRecordOdoInDb(
+                    vehicleId = record.vehicleId,
+                    odometer = record.odometer,
+                    timestamp = record.timestamp,
+                    excludingRecordId = record.id,
+                    oldRecord = oldRecord
+                )
+            }
             val vehicle = vehicleDao.getAllVehiclesList().find { it.id == record.vehicleId }
             recordDao.update(record)
             if (record.taskTemplateId != null) {
@@ -402,15 +452,22 @@ class CarCareRepository(private val db: AppDatabase) {
         if (impactedTaskIds.isEmpty()) return
 
         val remainingRecords = recordDao.getRecordsForVehicleList(record.vehicleId)
+        val remainingCheckpoints = checkpointDao.getCheckpointsForVehicleList(record.vehicleId)
         val allRefs = recordTaskCrossRefDao.getAllCrossRefsList()
         val tasks = taskDao.getAllTaskTemplatesList().filter { it.id in impactedTaskIds }
-        val histories = CareTaskHistoryCalculator.buildTaskHistories(tasks, remainingRecords, allRefs)
+        val histories = CareTaskHistoryCalculator.buildTaskHistories(
+            tasks = tasks,
+            records = remainingRecords,
+            crossRefs = allRefs,
+            checkpoints = remainingCheckpoints
+        )
         for (task in tasks) {
-            val latest = histories[task.id]?.historyRecords?.firstOrNull()
+            val history = histories[task.id]
+            val latest = history?.historyRecords?.firstOrNull()
             taskDao.update(
                 task.copy(
                     lastPerformedAt = latest?.timestamp,
-                    lastPerformedOdo = latest?.odometer?.takeIf { it > 0 }
+                    lastPerformedOdo = history?.lastPerformedOdo?.takeIf { latest != null && it > 0 }
                 )
             )
         }
@@ -447,15 +504,22 @@ class CarCareRepository(private val db: AppDatabase) {
             }
             if (impactedTaskIds.isNotEmpty()) {
                 val remainingRecords = recordDao.getRecordsForVehicleList(record.vehicleId)
+                val remainingCheckpoints = checkpointDao.getCheckpointsForVehicleList(record.vehicleId)
                 val remainingRefs = recordTaskCrossRefDao.getAllCrossRefsList()
                 val tasks = taskDao.getAllTaskTemplatesList().filter { it.id in impactedTaskIds }
-                val histories = CareTaskHistoryCalculator.buildTaskHistories(tasks, remainingRecords, remainingRefs)
+                val histories = CareTaskHistoryCalculator.buildTaskHistories(
+                    tasks = tasks,
+                    records = remainingRecords,
+                    crossRefs = remainingRefs,
+                    checkpoints = remainingCheckpoints
+                )
                 for (task in tasks) {
-                    val latest = histories[task.id]?.historyRecords?.firstOrNull()
+                    val history = histories[task.id]
+                    val latest = history?.historyRecords?.firstOrNull()
                     taskDao.update(
                         task.copy(
                             lastPerformedAt = latest?.timestamp,
-                            lastPerformedOdo = latest?.odometer?.takeIf { it > 0 }
+                            lastPerformedOdo = history?.lastPerformedOdo?.takeIf { latest != null && it > 0 }
                         )
                     )
                 }
@@ -507,11 +571,11 @@ class CarCareRepository(private val db: AppDatabase) {
             }
             for (rec in recordsToRestore) {
                 val activeRec = rec.copy(deletedAt = null)
-                if (activeRec.odometer > 0) {
-                    vehicleDao.updateOdometerIfHigher(activeRec.vehicleId, activeRec.odometer, activeRec.timestamp)
-                }
                 syncMatchingRulesInDb(activeRec)
                 recalculateTasksUsingRecord(activeRec)
+            }
+            for (vid in recordsToRestore.map { it.vehicleId }.distinct()) {
+                recalculateVehicleOdoFromSourcesInDb(vid)
             }
             recordsToRestore.size
         }
@@ -623,6 +687,14 @@ class CarCareRepository(private val db: AppDatabase) {
                 record.odometer > 0 -> record.odometer
                 else -> null
             }
+            if (record.odometer <= 0 && effectiveOdo != null && effectiveOdo > 0) {
+                validateRecordOdoInDb(
+                    vehicleId = record.vehicleId,
+                    odometer = effectiveOdo,
+                    timestamp = record.timestamp,
+                    excludingRecordId = record.id
+                )
+            }
             scheduleRuleDao.update(
                 existingRule.copy(
                     lastPerformedAt = record.timestamp,
@@ -633,7 +705,7 @@ class CarCareRepository(private val db: AppDatabase) {
             )
             if (record.odometer <= 0 && effectiveOdo != null && effectiveOdo > 0) {
                 recordDao.update(record.copy(odometer = effectiveOdo))
-                vehicleDao.updateOdometerIfHigher(record.vehicleId, effectiveOdo, System.currentTimeMillis())
+                recalculateVehicleOdoFromSourcesInDb(record.vehicleId)
             }
         }
     }
@@ -651,6 +723,14 @@ class CarCareRepository(private val db: AppDatabase) {
                 record.odometer > 0 -> record.odometer
                 else -> null
             }
+            if (record.odometer <= 0 && effectiveOdo != null && effectiveOdo > 0) {
+                validateRecordOdoInDb(
+                    vehicleId = record.vehicleId,
+                    odometer = effectiveOdo,
+                    timestamp = record.timestamp,
+                    excludingRecordId = record.id
+                )
+            }
             for (itemKey in itemKeys.distinct()) {
                 val existing = scheduleRuleDao.getRuleByItemKey(vehicleId, itemKey) ?: continue
                 scheduleRuleDao.update(
@@ -664,7 +744,7 @@ class CarCareRepository(private val db: AppDatabase) {
             }
             if (record.odometer <= 0 && effectiveOdo != null && effectiveOdo > 0) {
                 recordDao.update(record.copy(odometer = effectiveOdo))
-                vehicleDao.updateOdometerIfHigher(record.vehicleId, effectiveOdo, System.currentTimeMillis())
+                recalculateVehicleOdoFromSourcesInDb(record.vehicleId)
             }
         }
     }
@@ -931,6 +1011,10 @@ class CarCareRepository(private val db: AppDatabase) {
                             }
                         }
                     }
+                    // Recalculate vehicle currentOdo strictly from sanitized timeline
+                    for (mappedVid in vehicleIdMap.values.distinct()) {
+                        recalculateVehicleOdoFromSourcesInDb(mappedVid)
+                    }
                 } else {
                     // MERGE MODE: preserve existing DB rows, deduplicate Tags/Labels by normalizedName & remap IDs
                     val existingTags = tagDao.getAllTagsList()
@@ -1125,6 +1209,10 @@ class CarCareRepository(private val db: AppDatabase) {
                                 taskDao.updateLastPerformed(mappedTaskId, rec.timestamp, effectiveOdo)
                             }
                         }
+                    }
+                    // Recalculate vehicle currentOdo strictly from sanitized timeline
+                    for (mappedVid in vehicleIdMap.values.distinct()) {
+                        recalculateVehicleOdoFromSourcesInDb(mappedVid)
                     }
                 }
             }

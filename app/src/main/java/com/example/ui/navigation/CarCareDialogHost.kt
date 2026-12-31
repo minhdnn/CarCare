@@ -224,7 +224,9 @@ fun CarCareDialogHost(
     val records by viewModel.currentVehicleRecords.collectAsStateWithLifecycle()
     val allRecords by viewModel.allRecords.collectAsStateWithLifecycle()
     val currentVehicleCheckpoints by viewModel.currentVehicleCheckpoints.collectAsStateWithLifecycle()
+    val sanitizedOdoTimeline by viewModel.sanitizedOdoTimeline.collectAsStateWithLifecycle()
     val latestOdoCheckIn by viewModel.latestOdoCheckIn.collectAsStateWithLifecycle()
+    val sanitizedCurrentOdo = latestOdoCheckIn?.odometer ?: (activeVehicle?.currentOdo ?: 0)
     val fuelDraftDefaults by viewModel.fuelDraftDefaults.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val appLanguage by viewModel.appLanguage.collectAsStateWithLifecycle()
@@ -441,7 +443,7 @@ fun CarCareDialogHost(
     quickLogTask?.let { targetTask ->
         QuickLogDialog(
             task = targetTask,
-            currentOdo = activeVehicle?.currentOdo ?: 0,
+            currentOdo = sanitizedCurrentOdo,
             existingRecords = records,
             checkpoints = currentVehicleCheckpoints,
             activeVehicle = activeVehicle,
@@ -466,7 +468,7 @@ fun CarCareDialogHost(
         val currentPreset = quickEntryPreset
         QuickEntryDialog(
             vehicleId = currentVehicle.id,
-            currentOdo = currentVehicle.currentOdo,
+            currentOdo = sanitizedCurrentOdo,
             existingRecords = records,
             checkpoints = currentVehicleCheckpoints,
             activeVehicle = currentVehicle,
@@ -514,7 +516,7 @@ fun CarCareDialogHost(
     if (showAddFuel) {
         AddFuelDialog(
             fuelType = activeVehicle?.fuelType ?: "Xăng RON 95",
-            currentOdo = activeVehicle?.currentOdo ?: 0,
+            currentOdo = sanitizedCurrentOdo,
             existingRecords = records,
             checkpoints = currentVehicleCheckpoints,
             activeVehicle = activeVehicle,
@@ -677,6 +679,7 @@ fun CarCareDialogHost(
         OdoCheckpointDialog(
             activeVehicle = currentVehicle,
             checkpoints = currentVehicleCheckpoints,
+            ignoredCheckpointIds = sanitizedOdoTimeline.ignoredCheckpointIds,
             latestCheckIn = latestOdoCheckIn,
             onValidateCheckpoint = { odo, ts, exId ->
                 viewModel.validateOdoCheckpoint(odo, ts, exId)

@@ -44,7 +44,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,7 +69,6 @@ import com.example.ui.common.ExpandableFormSection
 import com.example.ui.common.FormatUtils
 import com.example.ui.common.LucideIcons
 import com.example.ui.common.OdoValidationFeedbackBanner
-import com.example.ui.common.QuickChoicePill
 import com.example.ui.common.ServiceLocationSelector
 import com.example.ui.common.carCareButtonContentColor
 import com.example.ui.common.carCareOutlinedTextFieldColors
@@ -187,6 +185,10 @@ fun EditRecordDialog(
         if (isVi) "Định dạng ngày hợp lệ: ${datePattern.placeholderLabel}" else "Valid date format: ${datePattern.placeholderLabel}"
     } else null
 
+    val parsedOdoCandidate = odoText.toIntOrNull() ?: 0
+    val isLegacyUnchangedOdo = parsedOdoCandidate == record.odometer &&
+        (parsedDateTimestamp == null ||
+            OdoTimelineBoundsResolver.dayKey(parsedDateTimestamp) == OdoTimelineBoundsResolver.dayKey(record.timestamp))
     val odoBounds = remember(parsedDateTimestamp, odoText, existingRecords, checkpoints, activeVehicle, record.id) {
         OdoTimelineBoundsResolver.resolveBounds(
             targetTimestamp = parsedDateTimestamp ?: record.timestamp,
@@ -197,6 +199,7 @@ fun EditRecordDialog(
             excludingRecordId = record.id
         )
     }
+    val isOdoBlocked = odoBounds.isBlocked && !isLegacyUnchangedOdo
 
     fun recalcFuelLiters(costStr: String, priceStr: String) {
         if (selectedType == PrimaryExpenseCategory.FUEL.code) {
@@ -292,7 +295,7 @@ fun EditRecordDialog(
                         attemptedSubmit = true
                         val validTs = parsedDateTimestamp
                         val invalidExpiry = expiryDateText.isNotBlank() && parsedExpiryDate == null
-                        if (validTs == null || titleText.isBlank() || costText.isBlank() || invalidExpiry) {
+                        if (validTs == null || titleText.isBlank() || costText.isBlank() || invalidExpiry || isOdoBlocked) {
                             return@Button
                         }
                         val parsedCost = parseMoneyInput(costText)
@@ -327,9 +330,12 @@ fun EditRecordDialog(
                         )
                         onSave(updated)
                     },
+                    enabled = !isOdoBlocked,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentBlue,
-                        contentColor = carCareButtonContentColor(colors.accentBlue)
+                        contentColor = carCareButtonContentColor(colors.accentBlue),
+                        disabledContainerColor = colors.surfaceHighest,
+                        disabledContentColor = colors.textTertiary
                     ),
                     shape = AppUiTokens.ButtonShape,
                     modifier = Modifier
@@ -603,6 +609,7 @@ fun EditRecordDialog(
                     )
                 },
                 placeholder = { Text(if (isVi) "Không bắt buộc" else "Optional") },
+                isError = isOdoBlocked,
                 visualTransformation = odoVisualTransformation,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
@@ -612,7 +619,10 @@ fun EditRecordDialog(
             )
         }
 
-        OdoValidationFeedbackBanner(bounds = odoBounds)
+        OdoValidationFeedbackBanner(
+            bounds = odoBounds,
+            isLegacyIgnoredNotice = isLegacyUnchangedOdo && odoBounds.isBlocked
+        )
 
         if (selectedType == PrimaryExpenseCategory.FUEL.code) {
             Row(

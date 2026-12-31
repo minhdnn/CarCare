@@ -168,14 +168,19 @@ class CarCareAuditFixesTest {
                 repo.restoreRecordsFromTrash(listOf(r2Id))
                 assertEquals(12_000, db.vehicleDao().getVehicleById(vId).first()!!.currentOdo)
 
-                // Edit r2 ODO downward from 12,000 to 9,500 -> peak becomes r1 (10,000)
+                // Edit r2 ODO downward from 12,000 to 9,500 (<= Nov 1 10,000) -> strictly rejected
                 val r2 = db.maintenanceRecordDao().getRecordsForVehicleList(vId).first { it.id == r2Id }
-                repo.updateRecord(r2.copy(odometer = 9_500))
-                v = db.vehicleDao().getVehicleById(vId).first()!!
-                assertEquals(10_000, v.currentOdo)
-                assertEquals(t1, v.lastOdoUpdatedAt)
+                val rejectedLow = runCatching { repo.updateRecord(r2.copy(odometer = 9_500)) }
+                assertTrue(rejectedLow.exceptionOrNull() is IllegalArgumentException)
+                assertEquals(12_000, db.vehicleDao().getVehicleById(vId).first()!!.currentOdo)
 
-                // Add higher ODO checkpoint (13,500), then delete it -> drops back to 10,000
+                // Edit r2 ODO downward to 10,500 (> Nov 1 10,000) -> allowed, peak drops from 12,000 to 10,500
+                repo.updateRecord(r2.copy(odometer = 10_500))
+                v = db.vehicleDao().getVehicleById(vId).first()!!
+                assertEquals(10_500, v.currentOdo)
+                assertEquals(t2, v.lastOdoUpdatedAt)
+
+                // Add higher ODO checkpoint (13,500), then delete it -> drops back to 10,500
                 val cpId = cpRepo.saveCheckpoint(
                     OdoCheckpointEntity(vehicleId = vId, odometer = 13_500, timestamp = t3, title = "Chốt tháng")
                 ).getOrThrow()
@@ -183,9 +188,9 @@ class CarCareAuditFixesTest {
 
                 val savedCp = db.odoCheckpointDao().getCheckpointsForVehicleList(vId).first { it.id == cpId }
                 cpRepo.deleteCheckpoint(savedCp)
-                assertEquals(10_000, db.vehicleDao().getVehicleById(vId).first()!!.currentOdo)
+                assertEquals(10_500, db.vehicleDao().getVehicleById(vId).first()!!.currentOdo)
 
-                // Batch check-in at 14,000 -> undo drops back to 10,000
+                // Batch check-in at 14,000 -> undo drops back to 10,500
                 val taskId = repo.insertTask(
                     MaintenanceTaskTemplate(title = "Rửa xe", category = "CAR_CARE", iconKey = "wash")
                 )
@@ -205,12 +210,12 @@ class CarCareAuditFixesTest {
                 assertEquals(14_000, db.vehicleDao().getVehicleById(vId).first()!!.currentOdo)
 
                 checkInService.undoBatchCheckIn(batch.undoPayload).getOrThrow()
-                assertEquals(10_000, db.vehicleDao().getVehicleById(vId).first()!!.currentOdo)
+                assertEquals(10_500, db.vehicleDao().getVehicleById(vId).first()!!.currentOdo)
 
-                // Delete remaining record r1 -> vehicle ODO drops to 9,500 (from r2) then 0 when r2 is deleted
+                // Delete remaining record r1 -> vehicle ODO stays at r2 (10,500)
                 val r1 = db.maintenanceRecordDao().getRecordsForVehicleList(vId).first { it.id == r1Id }
                 repo.deleteRecord(r1)
-                assertEquals(9_500, db.vehicleDao().getVehicleById(vId).first()!!.currentOdo)
+                assertEquals(10_500, db.vehicleDao().getVehicleById(vId).first()!!.currentOdo)
             } finally {
                 db.close()
             }

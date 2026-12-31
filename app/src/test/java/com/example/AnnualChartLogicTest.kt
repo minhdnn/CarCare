@@ -234,4 +234,101 @@ class AnnualChartLogicTest {
         assertEquals("Thay lọc gió", com.example.ui.screens.capitalizeLeadingLetter("Thay lọc gió"))
         assertEquals("123 kiểm tra", com.example.ui.screens.capitalizeLeadingLetter("123 kiểm tra"))
     }
+
+    @Test
+    fun fuelMonthlyBreakdown_openLatestFillProjectsAcrossNextMonthByRecentPace() {
+        // Closed interval: Oct 27 -> Nov 26 = 30 days, cost = 600,000 -> pace = 20,000/day
+        // Open fill: Nov 26 = 600,000 -> projects 30 days (Nov 27..Dec 26)
+        // Nov gets: closed Oct->Nov portion (Nov 1..26 = 26/30 * 600k = 520k) + open tail (Nov 27..30 = 4/30 * 600k = 80k) = 600k
+        // Dec gets: open tail (Dec 1..26 = 26/30 * 600k = 520k)
+        val records = listOf(
+            MaintenanceRecord(
+                id = 1L,
+                vehicleId = 1L,
+                title = "Đổ xăng",
+                type = "FUEL",
+                cost = 600_000.0,
+                timestamp = makeTs(2026, Calendar.OCTOBER, 27),
+                fuelLiters = 30.0
+            ),
+            MaintenanceRecord(
+                id = 2L,
+                vehicleId = 1L,
+                title = "Đổ xăng",
+                type = "FUEL",
+                cost = 600_000.0,
+                timestamp = makeTs(2026, Calendar.NOVEMBER, 26),
+                fuelLiters = 30.0
+            )
+        )
+
+        val bars = com.example.domain.FuelIntervalMeasurementUseCase.computeMonthlyBreakdown(
+            records = records,
+            monthsCount = 3,
+            endYear = 2026,
+            endMonthZeroBased = Calendar.DECEMBER
+        )
+        assertEquals(3, bars.size)
+        val octBar = bars[0]
+        val novBar = bars[1]
+        val decBar = bars[2]
+
+        // Oct: Oct 28..31 = 4/30 * 600k = 80,000 (finalized, not provisional)
+        assertEquals(80_000.0, octBar.proratedFuelAmount, 1.0)
+        assertFalse(octBar.isProratedProvisional)
+
+        // Nov: 520k from Oct->Nov + 80k from Nov->Dec = 600,000 (provisional)
+        assertEquals(600_000.0, novBar.proratedFuelAmount, 1.0)
+        assertTrue(novBar.isProratedProvisional)
+        assertTrue(novBar.hasCutoffSplit)
+        assertEquals(520_000.0, novBar.cutoffShiftedOutAmount, 1.0)
+
+        // Dec: 520k projected from Nov 26 (provisional)
+        assertEquals(520_000.0, decBar.proratedFuelAmount, 1.0)
+        assertEquals(26.0, decBar.proratedFuelLiters, 0.05)
+        assertTrue(decBar.isProratedProvisional)
+        assertEquals(520_000.0, decBar.cutoffShiftedInAmount, 1.0)
+
+        // Conservation: Oct + Nov + Dec = 1,200,000 exact total cash
+        assertEquals(1_200_000.0, bars.sumOf { it.proratedFuelAmount }, 1.0)
+
+        // UI bar mapping shows provisional flag and Vietnamese note only in prorated mode
+        val proratedUi = com.example.ui.screens.buildMonthlyFuelChartBars(bars, isProratedMode = true)
+        assertFalse(proratedUi[0].isProvisional)
+        assertTrue(proratedUi[1].isProvisional)
+        assertTrue(proratedUi[2].isProvisional)
+        assertTrue(proratedUi[1].detailSubtitle!!.contains("Tổng tháng:"))
+        assertTrue(proratedUi[1].detailSubtitle!!.contains("Tạm tính theo nhịp chi"))
+        assertTrue(proratedUi[2].detailSubtitle!!.contains("Tạm tính theo nhịp chi"))
+
+        val cashUi = com.example.ui.screens.buildMonthlyFuelChartBars(bars, isProratedMode = false)
+        assertFalse(cashUi[1].isProvisional)
+        assertFalse(cashUi[2].isProvisional)
+    }
+
+    @Test
+    fun fuelMonthlyBreakdown_singleFillMarksMonthProvisionalAndKeepsFullAmount() {
+        val records = listOf(
+            MaintenanceRecord(
+                id = 1L,
+                vehicleId = 1L,
+                title = "Đổ xăng",
+                type = "FUEL",
+                cost = 500_000.0,
+                timestamp = makeTs(2026, Calendar.DECEMBER, 20),
+                fuelLiters = 22.0
+            )
+        )
+        val bars = com.example.domain.FuelIntervalMeasurementUseCase.computeMonthlyBreakdown(
+            records = records,
+            monthsCount = 2,
+            endYear = 2026,
+            endMonthZeroBased = Calendar.DECEMBER
+        )
+        assertEquals(0.0, bars[0].proratedFuelAmount, 0.01)
+        assertFalse(bars[0].isProratedProvisional)
+        assertEquals(500_000.0, bars[1].proratedFuelAmount, 0.01)
+        assertEquals(22.0, bars[1].proratedFuelLiters, 0.01)
+        assertTrue(bars[1].isProratedProvisional)
+    }
 }

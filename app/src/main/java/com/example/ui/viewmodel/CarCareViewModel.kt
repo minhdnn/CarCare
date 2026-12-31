@@ -51,6 +51,8 @@ import com.example.domain.FuelAnchorMode
 import com.example.domain.FuelIntervalMeasurementUseCase
 import com.example.domain.LatestOdoCheckIn
 import com.example.domain.OdoCheckInResolver
+import com.example.domain.OdoSanitizedTimeline
+import com.example.domain.OdoTimelineBoundsResolver
 import com.example.domain.OperatingCostAnalyzer
 import com.example.ui.common.FormatUtils
 import com.example.ui.dialogs.common.DuplicatePromptData
@@ -618,6 +620,18 @@ class CarCareViewModel(application: Application) : AndroidViewModel(application)
         if (id != null) checkpointRepository.getCheckpointsForVehicle(id) else flowOf(emptyList())
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    // Sanitized ODO timeline (identifies historical entries that violate monotonic day rule)
+    val sanitizedOdoTimeline: StateFlow<OdoSanitizedTimeline> = combine(
+        currentVehicleRecords,
+        currentVehicleCheckpoints
+    ) { records, checkpoints ->
+        OdoTimelineBoundsResolver.sanitizeTimeline(
+            records = records,
+            checkpoints = checkpoints
+        )
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), OdoSanitizedTimeline())
+
     // Latest ODO Check-in (across Checkpoints and ODO-bearing records)
     val latestOdoCheckIn: StateFlow<LatestOdoCheckIn?> = combine(
         currentVehicleCheckpoints,
@@ -642,12 +656,14 @@ class CarCareViewModel(application: Application) : AndroidViewModel(application)
     val careTaskHistories: StateFlow<Map<Long, CareTaskEffectiveHistory>> = combine(
         allTasks,
         currentVehicleRecords,
-        allRecordTaskCrossRefs
-    ) { tasks, records, crossRefs ->
+        allRecordTaskCrossRefs,
+        currentVehicleCheckpoints
+    ) { tasks, records, crossRefs, checkpoints ->
         CareTaskHistoryCalculator.buildTaskHistories(
             tasks = tasks,
             records = records,
-            crossRefs = crossRefs
+            crossRefs = crossRefs,
+            checkpoints = checkpoints
         )
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
@@ -656,13 +672,15 @@ class CarCareViewModel(application: Application) : AndroidViewModel(application)
     val dashboardTaskItems: StateFlow<List<DashboardTaskUiItem>> = combine(
         allTasks,
         currentVehicleRecords,
-        allRecordTaskCrossRefs
-    ) { tasks, records, crossRefs ->
+        allRecordTaskCrossRefs,
+        currentVehicleCheckpoints
+    ) { tasks, records, crossRefs, checkpoints ->
         val displayTasks = CarCareOrderHelper.sortedForDisplay(
             tasks.filter { !it.isArchived && it.isPinnedToQuickActions }
         )
 
-        val histories = CareTaskHistoryCalculator.buildTaskHistories(displayTasks, records, crossRefs)
+        val sanitized = OdoTimelineBoundsResolver.sanitizeTimeline(records, checkpoints)
+        val histories = CareTaskHistoryCalculator.buildTaskHistories(displayTasks, records, crossRefs, checkpoints)
 
         displayTasks
             .map { task ->
@@ -670,11 +688,18 @@ class CarCareViewModel(application: Application) : AndroidViewModel(application)
                 val latestByTitle = records
                     .filter { it.title.equals(task.title, ignoreCase = true) }
                     .maxByOrNull { it.timestamp }
+                val latestValidOdoByTitle = records
+                    .filter {
+                        it.title.equals(task.title, ignoreCase = true) &&
+                            it.odometer > 0 &&
+                            !sanitized.isRecordIgnored(it.id)
+                    }
+                    .maxByOrNull { it.timestamp }
                 val latestTime = listOfNotNull(history?.lastPerformedAt, latestByTitle?.timestamp).maxOrNull()
                 val latestOdo = when {
-                    history?.lastPerformedAt != null && (latestByTitle == null || history.lastPerformedAt >= latestByTitle.timestamp) ->
-                        history.lastPerformedOdo ?: latestByTitle?.odometer?.takeIf { it > 0 }
-                    else -> latestByTitle?.odometer?.takeIf { it > 0 } ?: history?.lastPerformedOdo
+                    history?.lastPerformedAt != null && (latestValidOdoByTitle == null || history.lastPerformedAt >= latestValidOdoByTitle.timestamp) ->
+                        history.lastPerformedOdo ?: latestValidOdoByTitle?.odometer
+                    else -> latestValidOdoByTitle?.odometer ?: history?.lastPerformedOdo
                 }
                 DashboardTaskUiItem(
                     task = task,
@@ -758,8 +783,9 @@ class CarCareViewModel(application: Application) : AndroidViewModel(application)
     val fuelDraftDefaults: StateFlow<FuelDraftDefaults> = combine(
         currentVehicleFuelRecords,
         activeVehicle,
-        _locationCatalog
-    ) { fuelRecords, vehicle, catalog ->
+        _locationCatalog,
+        latestOdoCheckIn
+    ) { fuelRecords, vehicle, catalog, checkIn ->
         val sortedFuel = fuelRecords.sortedByDescending { it.timestamp }
         val lastPriceRecord = sortedFuel.firstOrNull { (it.fuelPricePerLiter ?: 0.0) > 0.0 }
         val derivedPrice = lastPriceRecord?.fuelPricePerLiter
@@ -774,7 +800,7 @@ class CarCareViewModel(application: Application) : AndroidViewModel(application)
         FuelDraftDefaults(
             lastPricePerLiter = derivedPrice,
             lastStation = configuredDefault,
-            suggestedOdo = vehicle?.currentOdo ?: 0
+            suggestedOdo = checkIn?.odometer ?: vehicle?.currentOdo ?: 0
         )
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FuelDraftDefaults())
@@ -1080,27 +1106,34 @@ class CarCareViewModel(application: Application) : AndroidViewModel(application)
         )
 
         checkDuplicateAndProceed(draft, secondaryLabels) {
-            val insertedId = repository.logMaintenanceEvent(
-                vehicleId = car.id,
-                taskTemplate = task,
-                odometer = odometer,
-                cost = cost,
-                itemsDone = itemsDone.ifEmpty { task.title },
-                notes = notes,
-                timestamp = timestamp,
-                primaryExpenseTagId = primaryTagId,
-                locationOverride = defaultLocation
-            )
-            if (secondaryLabels.isNotEmpty()) {
-                tagRepository.setLabelsForRecord(insertedId, secondaryLabels)
+            try {
+                val insertedId = repository.logMaintenanceEvent(
+                    vehicleId = car.id,
+                    taskTemplate = task,
+                    odometer = odometer,
+                    cost = cost,
+                    itemsDone = itemsDone.ifEmpty { task.title },
+                    notes = notes,
+                    timestamp = timestamp,
+                    primaryExpenseTagId = primaryTagId,
+                    locationOverride = defaultLocation
+                )
+                if (secondaryLabels.isNotEmpty()) {
+                    tagRepository.setLabelsForRecord(insertedId, secondaryLabels)
+                }
+                quickLogTask.value = null
+                undoCareCheckInPayload.value = UndoCareCheckInPayload(
+                    recordId = insertedId,
+                    taskTemplateIds = listOf(task.id),
+                    scheduleRuleIds = emptyList(),
+                    description = task.title
+                )
+            } catch (e: IllegalArgumentException) {
+                val isVi = _appLanguage.value == AppLanguage.VI
+                _userMessage.emit(
+                    e.localizedMessage ?: if (isVi) "ODO không hợp lệ." else "Invalid ODO."
+                )
             }
-            quickLogTask.value = null
-            undoCareCheckInPayload.value = UndoCareCheckInPayload(
-                recordId = insertedId,
-                taskTemplateIds = listOf(task.id),
-                scheduleRuleIds = emptyList(),
-                description = task.title
-            )
         }
     }
 
@@ -1123,29 +1156,36 @@ class CarCareViewModel(application: Application) : AndroidViewModel(application)
         val recordToSave = record.copy(primaryExpenseTagId = resolvedTagId)
 
         checkDuplicateAndProceed(recordToSave, secondaryLabels) {
-            val insertedId = repository.insertRecord(recordToSave)
-            if (secondaryLabels.isNotEmpty()) {
-                tagRepository.setLabelsForRecord(insertedId, secondaryLabels)
-            }
-            if (linkedRuleItemKeys.isNotEmpty()) {
-                repository.updateMultipleScheduleRulesLastPerformed(
-                    vehicleId = recordToSave.vehicleId,
-                    itemKeys = linkedRuleItemKeys,
-                    timestamp = recordToSave.timestamp,
-                    odometer = recordToSave.odometer,
-                    linkedRecordId = insertedId
+            try {
+                val insertedId = repository.insertRecord(recordToSave)
+                if (secondaryLabels.isNotEmpty()) {
+                    tagRepository.setLabelsForRecord(insertedId, secondaryLabels)
+                }
+                if (linkedRuleItemKeys.isNotEmpty()) {
+                    repository.updateMultipleScheduleRulesLastPerformed(
+                        vehicleId = recordToSave.vehicleId,
+                        itemKeys = linkedRuleItemKeys,
+                        timestamp = recordToSave.timestamp,
+                        odometer = recordToSave.odometer,
+                        linkedRecordId = insertedId
+                    )
+                } else {
+                    repository.syncMatchingRulesForRecord(recordToSave.copy(id = insertedId))
+                }
+                showQuickEntryDialog.value = false
+                val unitCfg = activeVehicleUnitConfig.value
+                val lang = _appLanguage.value
+                val moneyStr = FormatUtils.formatMoney(recordToSave.cost, unitCfg, lang)
+                _userMessage.emit(
+                    if (lang == AppLanguage.VI) "Đã lưu: ${recordToSave.title} ($moneyStr)"
+                    else "Saved: ${recordToSave.title} ($moneyStr)"
                 )
-            } else {
-                repository.syncMatchingRulesForRecord(recordToSave.copy(id = insertedId))
+            } catch (e: IllegalArgumentException) {
+                val isVi = _appLanguage.value == AppLanguage.VI
+                _userMessage.emit(
+                    e.localizedMessage ?: if (isVi) "ODO không hợp lệ." else "Invalid ODO."
+                )
             }
-            showQuickEntryDialog.value = false
-            val unitCfg = activeVehicleUnitConfig.value
-            val lang = _appLanguage.value
-            val moneyStr = FormatUtils.formatMoney(recordToSave.cost, unitCfg, lang)
-            _userMessage.emit(
-                if (lang == AppLanguage.VI) "Đã lưu: ${recordToSave.title} ($moneyStr)"
-                else "Saved: ${recordToSave.title} ($moneyStr)"
-            )
         }
     }
 
@@ -1211,75 +1251,102 @@ class CarCareViewModel(application: Application) : AndroidViewModel(application)
         )
 
         checkDuplicateAndProceed(draft, secondaryLabels) {
-            val insertedId = repository.insertRecord(draft)
-            if (secondaryLabels.isNotEmpty()) {
-                tagRepository.setLabelsForRecord(insertedId, secondaryLabels)
-            }
-            showAddFuelDialog.value = false
-            fuelShortcutContext.value = null
-            val moneyStr = FormatUtils.formatMoney(cost, unitCfg, lang)
-            _userMessage.emit(
-                if (isEv) {
-                    if (isVi) "Đã ghi nhận sạc điện: $moneyStr" else "Logged charge: $moneyStr"
-                } else {
-                    if (isVi) "Đã ghi nhận đổ xăng: $moneyStr" else "Logged fuel: $moneyStr"
+            try {
+                val insertedId = repository.insertRecord(draft)
+                if (secondaryLabels.isNotEmpty()) {
+                    tagRepository.setLabelsForRecord(insertedId, secondaryLabels)
                 }
-            )
+                showAddFuelDialog.value = false
+                fuelShortcutContext.value = null
+                val moneyStr = FormatUtils.formatMoney(cost, unitCfg, lang)
+                _userMessage.emit(
+                    if (isEv) {
+                        if (isVi) "Đã ghi nhận sạc điện: $moneyStr" else "Logged charge: $moneyStr"
+                    } else {
+                        if (isVi) "Đã ghi nhận đổ xăng: $moneyStr" else "Logged fuel: $moneyStr"
+                    }
+                )
+            } catch (e: IllegalArgumentException) {
+                _userMessage.emit(
+                    e.localizedMessage ?: if (isVi) "ODO không hợp lệ." else "Invalid ODO."
+                )
+            }
         }
     }
 
     fun replaceExistingRecord(existingId: Long, newRecord: MaintenanceRecord) {
         val labelsToSave = pendingDuplicateLabels
         viewModelScope.launch {
-            val recordToSave = newRecord.copy(id = existingId)
-            repository.updateRecord(recordToSave)
-            tagRepository.setLabelsForRecord(existingId, labelsToSave)
-            repository.syncMatchingRulesForRecord(recordToSave)
-            pendingDuplicateLabels = emptyList()
-            duplicatePrompt.value = null
-            quickLogTask.value = null
-            showAddFuelDialog.value = false
-            fuelShortcutContext.value = null
-            showQuickEntryDialog.value = false
-            _userMessage.emit(
-                if (_appLanguage.value == AppLanguage.VI) "Đã thay thế bản ghi cũ trong ngày"
-                else "Replaced same-day record"
-            )
+            try {
+                val recordToSave = newRecord.copy(id = existingId)
+                repository.updateRecord(recordToSave)
+                tagRepository.setLabelsForRecord(existingId, labelsToSave)
+                repository.syncMatchingRulesForRecord(recordToSave)
+                pendingDuplicateLabels = emptyList()
+                duplicatePrompt.value = null
+                quickLogTask.value = null
+                showAddFuelDialog.value = false
+                fuelShortcutContext.value = null
+                showQuickEntryDialog.value = false
+                _userMessage.emit(
+                    if (_appLanguage.value == AppLanguage.VI) "Đã thay thế bản ghi cũ trong ngày"
+                    else "Replaced same-day record"
+                )
+            } catch (e: IllegalArgumentException) {
+                val isVi = _appLanguage.value == AppLanguage.VI
+                _userMessage.emit(
+                    e.localizedMessage ?: if (isVi) "ODO không hợp lệ." else "Invalid ODO."
+                )
+            }
         }
     }
 
     fun saveDuplicateAsNew(newRecord: MaintenanceRecord) {
         val labelsToSave = pendingDuplicateLabels
         viewModelScope.launch {
-            val insertedId = repository.insertRecord(newRecord)
-            if (labelsToSave.isNotEmpty()) {
-                tagRepository.setLabelsForRecord(insertedId, labelsToSave)
+            try {
+                val insertedId = repository.insertRecord(newRecord)
+                if (labelsToSave.isNotEmpty()) {
+                    tagRepository.setLabelsForRecord(insertedId, labelsToSave)
+                }
+                repository.syncMatchingRulesForRecord(newRecord.copy(id = insertedId))
+                pendingDuplicateLabels = emptyList()
+                duplicatePrompt.value = null
+                quickLogTask.value = null
+                showAddFuelDialog.value = false
+                fuelShortcutContext.value = null
+                showQuickEntryDialog.value = false
+                _userMessage.emit(
+                    if (_appLanguage.value == AppLanguage.VI) "Đã lưu thêm bản ghi mới"
+                    else "Saved as additional record"
+                )
+            } catch (e: IllegalArgumentException) {
+                val isVi = _appLanguage.value == AppLanguage.VI
+                _userMessage.emit(
+                    e.localizedMessage ?: if (isVi) "ODO không hợp lệ." else "Invalid ODO."
+                )
             }
-            repository.syncMatchingRulesForRecord(newRecord.copy(id = insertedId))
-            pendingDuplicateLabels = emptyList()
-            duplicatePrompt.value = null
-            quickLogTask.value = null
-            showAddFuelDialog.value = false
-            fuelShortcutContext.value = null
-            showQuickEntryDialog.value = false
-            _userMessage.emit(
-                if (_appLanguage.value == AppLanguage.VI) "Đã lưu thêm bản ghi mới"
-                else "Saved as additional record"
-            )
         }
     }
 
     fun updateRecord(record: MaintenanceRecord, secondaryLabels: List<String>? = null) {
         viewModelScope.launch {
-            repository.updateRecord(record)
-            if (secondaryLabels != null) {
-                tagRepository.setLabelsForRecord(record.id, secondaryLabels)
+            try {
+                repository.updateRecord(record)
+                if (secondaryLabels != null) {
+                    tagRepository.setLabelsForRecord(record.id, secondaryLabels)
+                }
+                editingRecord.value = null
+                _userMessage.emit(
+                    if (_appLanguage.value == AppLanguage.VI) "Đã cập nhật bản ghi"
+                    else "Record updated"
+                )
+            } catch (e: IllegalArgumentException) {
+                val isVi = _appLanguage.value == AppLanguage.VI
+                _userMessage.emit(
+                    e.localizedMessage ?: if (isVi) "ODO không hợp lệ." else "Invalid ODO."
+                )
             }
-            editingRecord.value = null
-            _userMessage.emit(
-                if (_appLanguage.value == AppLanguage.VI) "Đã cập nhật bản ghi"
-                else "Record updated"
-            )
         }
     }
 
@@ -1875,8 +1942,8 @@ class CarCareViewModel(application: Application) : AndroidViewModel(application)
         prefsData.todoNotesJson?.let { raw ->
             persistTodoNotes(MaintenanceTodoSerializer.deserialize(raw))
         }
-        prefsData.fuelAnchorMode?.let { modeName ->
-            runCatching { FuelAnchorMode.valueOf(modeName) }.getOrNull()?.let { setFuelAnchorMode(it) }
+        prefsData.fuelAnchorMode?.let {
+            setFuelAnchorMode(FuelAnchorMode.COMBINED)
         }
         prefsData.appLanguage?.let { code ->
             setAppLanguage(AppLanguage.fromCode(code))
@@ -1968,33 +2035,40 @@ class CarCareViewModel(application: Application) : AndroidViewModel(application)
         secondaryLabels: List<String> = emptyList()
     ) {
         viewModelScope.launch {
-            val insertedId = repository.insertRecord(record)
-            if (secondaryLabels.isNotEmpty()) {
-                tagRepository.setLabelsForRecord(insertedId, secondaryLabels)
-            }
-            when {
-                ruleId != null -> repository.updateScheduleRuleLastPerformedById(
-                    ruleId = ruleId,
-                    timestamp = record.timestamp,
-                    odometer = record.odometer,
-                    linkedRecordId = insertedId
+            try {
+                val insertedId = repository.insertRecord(record)
+                if (secondaryLabels.isNotEmpty()) {
+                    tagRepository.setLabelsForRecord(insertedId, secondaryLabels)
+                }
+                when {
+                    ruleId != null -> repository.updateScheduleRuleLastPerformedById(
+                        ruleId = ruleId,
+                        timestamp = record.timestamp,
+                        odometer = record.odometer,
+                        linkedRecordId = insertedId
+                    )
+                    ruleItemKey != null -> repository.updateScheduleRuleLastPerformed(
+                        vehicleId = record.vehicleId,
+                        itemKey = ruleItemKey,
+                        timestamp = record.timestamp,
+                        odometer = record.odometer
+                    )
+                    else -> repository.syncMatchingRulesForRecord(record.copy(id = insertedId))
+                }
+                showAddMaintenanceRecordDialog.value = false
+                val lang = _appLanguage.value
+                val unitCfg = activeVehicleUnitConfig.value
+                val moneyStr = FormatUtils.formatMoney(record.cost, unitCfg, lang)
+                _userMessage.emit(
+                    if (lang == AppLanguage.VI) "Đã lưu bảo dưỡng: ${record.title} ($moneyStr)"
+                    else "Saved service: ${record.title} ($moneyStr)"
                 )
-                ruleItemKey != null -> repository.updateScheduleRuleLastPerformed(
-                    vehicleId = record.vehicleId,
-                    itemKey = ruleItemKey,
-                    timestamp = record.timestamp,
-                    odometer = record.odometer
+            } catch (e: IllegalArgumentException) {
+                val isVi = _appLanguage.value == AppLanguage.VI
+                _userMessage.emit(
+                    e.localizedMessage ?: if (isVi) "ODO không hợp lệ." else "Invalid ODO."
                 )
-                else -> repository.syncMatchingRulesForRecord(record.copy(id = insertedId))
             }
-            showAddMaintenanceRecordDialog.value = false
-            val lang = _appLanguage.value
-            val unitCfg = activeVehicleUnitConfig.value
-            val moneyStr = FormatUtils.formatMoney(record.cost, unitCfg, lang)
-            _userMessage.emit(
-                if (lang == AppLanguage.VI) "Đã lưu bảo dưỡng: ${record.title} ($moneyStr)"
-                else "Saved service: ${record.title} ($moneyStr)"
-            )
         }
     }
 
@@ -2004,26 +2078,33 @@ class CarCareViewModel(application: Application) : AndroidViewModel(application)
         overrideOdo: Int? = null
     ) {
         viewModelScope.launch {
-            repository.linkRecordToScheduleRule(
-                ruleId = rule.id,
-                record = record,
-                overrideOdo = overrideOdo
-            )
-            showAddMaintenanceRecordDialog.value = false
-            val lang = _appLanguage.value
-            val unitCfg = activeVehicleUnitConfig.value
-            val dateFmt = _dateFormatPattern.value
-            val odoValue = when {
-                overrideOdo != null && overrideOdo > 0 -> overrideOdo
-                record.odometer > 0 -> record.odometer
-                else -> null
+            try {
+                repository.linkRecordToScheduleRule(
+                    ruleId = rule.id,
+                    record = record,
+                    overrideOdo = overrideOdo
+                )
+                showAddMaintenanceRecordDialog.value = false
+                val lang = _appLanguage.value
+                val unitCfg = activeVehicleUnitConfig.value
+                val dateFmt = _dateFormatPattern.value
+                val odoValue = when {
+                    overrideOdo != null && overrideOdo > 0 -> overrideOdo
+                    record.odometer > 0 -> record.odometer
+                    else -> null
+                }
+                val odoSuffix = if (odoValue != null) " • ${FormatUtils.formatKm(odoValue, unitCfg, lang)}" else ""
+                val dateStr = FormatUtils.formatDate(record.timestamp, dateFmt, lang)
+                _userMessage.emit(
+                    if (lang == AppLanguage.VI) "Đã gán \"${record.title}\" ($dateStr$odoSuffix) cho ${rule.title}"
+                    else "Linked \"${record.title}\" ($dateStr$odoSuffix) to ${rule.title}"
+                )
+            } catch (e: IllegalArgumentException) {
+                val isVi = _appLanguage.value == AppLanguage.VI
+                _userMessage.emit(
+                    e.localizedMessage ?: if (isVi) "ODO không hợp lệ." else "Invalid ODO."
+                )
             }
-            val odoSuffix = if (odoValue != null) " • ${FormatUtils.formatKm(odoValue, unitCfg, lang)}" else ""
-            val dateStr = FormatUtils.formatDate(record.timestamp, dateFmt, lang)
-            _userMessage.emit(
-                if (lang == AppLanguage.VI) "Đã gán \"${record.title}\" ($dateStr$odoSuffix) cho ${rule.title}"
-                else "Linked \"${record.title}\" ($dateStr$odoSuffix) to ${rule.title}"
-            )
         }
     }
 
@@ -2035,27 +2116,34 @@ class CarCareViewModel(application: Application) : AndroidViewModel(application)
     ) {
         val vehicleId = activeVehicle.value?.id ?: return
         viewModelScope.launch {
-            repository.linkRecordToItemKeys(
-                vehicleId = vehicleId,
-                itemKeys = itemKeys,
-                record = record,
-                overrideOdo = overrideOdo
-            )
-            showAddMaintenanceRecordDialog.value = false
-            val lang = _appLanguage.value
-            val unitCfg = activeVehicleUnitConfig.value
-            val dateFmt = _dateFormatPattern.value
-            val odoValue = when {
-                overrideOdo != null && overrideOdo > 0 -> overrideOdo
-                record.odometer > 0 -> record.odometer
-                else -> null
+            try {
+                repository.linkRecordToItemKeys(
+                    vehicleId = vehicleId,
+                    itemKeys = itemKeys,
+                    record = record,
+                    overrideOdo = overrideOdo
+                )
+                showAddMaintenanceRecordDialog.value = false
+                val lang = _appLanguage.value
+                val unitCfg = activeVehicleUnitConfig.value
+                val dateFmt = _dateFormatPattern.value
+                val odoValue = when {
+                    overrideOdo != null && overrideOdo > 0 -> overrideOdo
+                    record.odometer > 0 -> record.odometer
+                    else -> null
+                }
+                val odoSuffix = if (odoValue != null) " • ${FormatUtils.formatKm(odoValue, unitCfg, lang)}" else ""
+                val dateStr = FormatUtils.formatDate(record.timestamp, dateFmt, lang)
+                _userMessage.emit(
+                    if (lang == AppLanguage.VI) "Đã gán \"${record.title}\" ($dateStr$odoSuffix) cho $targetLabel"
+                    else "Linked \"${record.title}\" ($dateStr$odoSuffix) to $targetLabel"
+                )
+            } catch (e: IllegalArgumentException) {
+                val isVi = _appLanguage.value == AppLanguage.VI
+                _userMessage.emit(
+                    e.localizedMessage ?: if (isVi) "ODO không hợp lệ." else "Invalid ODO."
+                )
             }
-            val odoSuffix = if (odoValue != null) " • ${FormatUtils.formatKm(odoValue, unitCfg, lang)}" else ""
-            val dateStr = FormatUtils.formatDate(record.timestamp, dateFmt, lang)
-            _userMessage.emit(
-                if (lang == AppLanguage.VI) "Đã gán \"${record.title}\" ($dateStr$odoSuffix) cho $targetLabel"
-                else "Linked \"${record.title}\" ($dateStr$odoSuffix) to $targetLabel"
-            )
         }
     }
 
@@ -2126,6 +2214,4 @@ internal fun buildMaintenanceCsv(
     return sb.toString()
 }
 
-private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 private data class Quint<A, B, C, D, E>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E)
-

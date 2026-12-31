@@ -42,7 +42,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +57,7 @@ import com.example.ui.common.CategoryIconBadge
 import com.example.ui.common.CompactSearchTextField
 import com.example.ui.common.EmptyStateCard
 import com.example.ui.common.FormatUtils
+import com.example.ui.common.IgnoredOdoInlineText
 import com.example.ui.common.LucideIcons
 import com.example.ui.common.ScreenTopHeader
 import com.example.ui.common.carCareButtonContentColor
@@ -106,7 +106,8 @@ fun HistoryScreen(
     records: List<MaintenanceRecord>,
     onOpenGarageSettingsClick: () -> Unit,
     onEditRecord: (MaintenanceRecord) -> Unit,
-    onAddNewRecordClick: () -> Unit
+    onAddNewRecordClick: () -> Unit,
+    ignoredRecordIds: Set<Long> = emptySet()
 ) {
     val strings = LocalAppStrings.current
     val language = LocalAppLanguage.current
@@ -377,6 +378,7 @@ fun HistoryScreen(
                                         is HistoryDisplayRow.SingleRecord -> {
                                             HistoryConciseRow(
                                                 record = row.record,
+                                                isOdoIgnored = row.record.odometer > 0 && row.record.id in ignoredRecordIds,
                                                 onClick = { onEditRecord(row.record) }
                                             )
                                         }
@@ -384,6 +386,7 @@ fun HistoryScreen(
                                             val isExpanded = expandedGroupKeys[row.dayKey] == true
                                             GroupedCarCareCard(
                                                 groupedRow = row,
+                                                ignoredRecordIds = ignoredRecordIds,
                                                 isExpanded = isExpanded,
                                                 onToggleExpand = {
                                                     expandedGroupKeys[row.dayKey] = !isExpanded
@@ -415,6 +418,7 @@ fun HistoryScreen(
 @Composable
 private fun GroupedCarCareCard(
     groupedRow: HistoryDisplayRow.GroupedCarCare,
+    ignoredRecordIds: Set<Long> = emptySet(),
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onEditRecord: (MaintenanceRecord) -> Unit
@@ -503,7 +507,7 @@ private fun GroupedCarCareCard(
                         maxLines = 1,
                         modifier = Modifier.align(Alignment.CenterVertically)
                     )
-                    val sampleOdo = groupedRow.records.firstOrNull { it.odometer > 0 }?.odometer ?: 0
+                    val sampleOdo = groupedRow.records.firstOrNull { it.odometer > 0 && it.id !in ignoredRecordIds }?.odometer ?: 0
                     if (sampleOdo > 0) {
                         Text(
                             text = "• ${FormatUtils.formatKm(sampleOdo, unitCfg, language)}",
@@ -647,6 +651,14 @@ private fun GroupedCarCareCard(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (record.odometer > 0 && record.id in ignoredRecordIds) {
+                                IgnoredOdoInlineText(
+                                    odometer = record.odometer,
+                                    unitConfig = unitCfg,
+                                    language = language,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
@@ -668,6 +680,7 @@ private fun GroupedCarCareCard(
 @Composable
 private fun HistoryConciseRow(
     record: MaintenanceRecord,
+    isOdoIgnored: Boolean = false,
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.carCareColors
@@ -763,15 +776,36 @@ private fun HistoryConciseRow(
                     modifier = Modifier.align(Alignment.CenterVertically)
                 )
                 if (record.odometer > 0) {
-                    Text(
-                        text = "• ${FormatUtils.formatKm(record.odometer, unitCfg, language)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = MonoFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        modifier = Modifier.align(Alignment.CenterVertically)
-                    )
+                    if (isOdoIgnored) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.align(Alignment.CenterVertically)
+                        ) {
+                            Text(
+                                text = "• ",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = MonoFontFamily,
+                                color = colors.textTertiary,
+                                maxLines = 1
+                            )
+                            IgnoredOdoInlineText(
+                                odometer = record.odometer,
+                                unitConfig = unitCfg,
+                                language = language,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "• ${FormatUtils.formatKm(record.odometer, unitCfg, language)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            modifier = Modifier.align(Alignment.CenterVertically)
+                        )
+                    }
                 }
             }
         }

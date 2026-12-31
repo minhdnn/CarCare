@@ -2,7 +2,6 @@ package com.example.domain
 
 import androidx.room.withTransaction
 import com.example.data.local.AppDatabase
-import com.example.data.model.CareTaskGroups
 import com.example.data.model.ExpenseTagDefaultMappingEntity
 import com.example.data.model.ExpenseTagEntity
 import com.example.data.model.ExpenseTagSystemKeys

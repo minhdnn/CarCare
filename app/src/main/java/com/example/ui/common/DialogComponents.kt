@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -51,17 +50,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.model.AppLanguage
+import com.example.data.model.VehicleUnitConfig
 import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.i18n.LocalDateFormatPattern
 import com.example.ui.i18n.LocalVehicleUnitConfig
 import com.example.ui.theme.DaylightTextPrimary
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.adaptiveAccent
 import com.example.ui.theme.carCareColors
 
@@ -490,6 +494,7 @@ fun validateDateInput(
 fun OdoValidationFeedbackBanner(
     bounds: com.example.domain.OdoTimelineBoundsResult?,
     showBoundsHintWhenValid: Boolean = true,
+    isLegacyIgnoredNotice: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (bounds == null) return
@@ -497,37 +502,72 @@ fun OdoValidationFeedbackBanner(
     val unitConfig = LocalVehicleUnitConfig.current
     val datePattern = LocalDateFormatPattern.current
     val language = LocalAppLanguage.current
+    val isVi = language == AppLanguage.VI
 
-    val warningMsg = bounds.formatWarningMessage(unitConfig, datePattern, language)
-    val hintMsg = if (warningMsg == null && showBoundsHintWhenValid && bounds.hasBounds) {
+    val errorMsg = bounds.formatErrorMessage(unitConfig, datePattern, language)
+    val hintMsg = if (errorMsg == null && showBoundsHintWhenValid && bounds.hasBounds) {
         bounds.formatBoundsHint(unitConfig, datePattern, language)
     } else null
 
-    if (warningMsg != null) {
-        Surface(
-            shape = AppUiTokens.InnerCardShape,
-            color = colors.warningContainer,
-            border = appCardBorder(colors.amber.copy(alpha = 0.45f)),
-            modifier = modifier
-                .fillMaxWidth()
-                .testTag("odo_bounds_warning_banner")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+    if (errorMsg != null) {
+        if (isLegacyIgnoredNotice) {
+            Surface(
+                shape = AppUiTokens.InnerCardShape,
+                color = colors.warningContainer,
+                border = appCardBorder(colors.amber.copy(alpha = 0.45f)),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .testTag("odo_legacy_ignored_banner")
             ) {
-                Icon(
-                    imageVector = LucideIcons.AlertTriangle,
-                    contentDescription = null,
-                    tint = colors.amber,
-                    modifier = Modifier.size(17.dp)
-                )
-                Text(
-                    text = warningMsg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textPrimary
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.AlertTriangle,
+                        contentDescription = null,
+                        tint = colors.amber,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Text(
+                        text = if (isVi) {
+                            "ODO cũ này đang bị bỏ qua vì ≤ mốc trước đó. Bạn vẫn có thể lưu thay đổi khác, hoặc xoá trống / nhập số lớn hơn để cập nhật."
+                        } else {
+                            "This legacy ODO is ignored because it is ≤ an earlier valid reading. You can still save other changes, or clear/update it to a higher value."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textPrimary
+                    )
+                }
+            }
+        } else {
+            Surface(
+                shape = AppUiTokens.InnerCardShape,
+                color = colors.errorContainer,
+                border = appCardBorder(colors.racingRed.copy(alpha = 0.45f)),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .testTag("odo_bounds_error_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.AlertCircle,
+                        contentDescription = null,
+                        tint = colors.racingRed,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Text(
+                        text = errorMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.racingRed,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
     } else if (hintMsg != null) {
@@ -536,6 +576,37 @@ fun OdoValidationFeedbackBanner(
             style = MaterialTheme.typography.labelSmall,
             color = colors.textSecondary,
             modifier = modifier.padding(horizontal = 4.dp)
+        )
+    }
+}
+
+@Composable
+fun IgnoredOdoInlineText(
+    odometer: Int,
+    unitConfig: VehicleUnitConfig = LocalVehicleUnitConfig.current,
+    language: AppLanguage = LocalAppLanguage.current,
+    style: TextStyle = MaterialTheme.typography.labelSmall,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.carCareColors
+    val suffix = if (language == AppLanguage.VI) " (bỏ qua)" else " (ignored)"
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = modifier
+    ) {
+        Text(
+            text = FormatUtils.formatKm(odometer, unitConfig, language),
+            style = style.copy(textDecoration = TextDecoration.LineThrough),
+            fontFamily = MonoFontFamily,
+            color = colors.textTertiary,
+            maxLines = 1
+        )
+        Text(
+            text = suffix,
+            style = style,
+            color = colors.textTertiary,
+            maxLines = 1
         )
     }
 }

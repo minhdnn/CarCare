@@ -15,7 +15,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.model.MaintenanceRecord
 import com.example.data.model.MaintenanceTaskTemplate
@@ -124,10 +123,11 @@ fun QuickLogDialog(
         dismissLabel = strings.cancel,
         confirmLabel = if (isVi) "Lưu lịch sử" else "Save Log",
         confirmColor = taskColor,
+        confirmEnabled = !odoBounds.isBlocked,
         confirmTestTag = "confirm_log_button",
         onDismiss = onDismiss,
         onConfirm = {
-            if (parsedTimestamp == null || costInvalid) {
+            if (parsedTimestamp == null || costInvalid || odoBounds.isBlocked) {
                 attemptedSubmit = true
                 return@CarCareDialogFrame
             }
@@ -172,6 +172,7 @@ fun QuickLogDialog(
                         else if (isVi) "Tùy chọn" else "Optional"
                     )
                 },
+                isError = odoBounds.isBlocked,
                 visualTransformation = odoVisualTransformation,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,

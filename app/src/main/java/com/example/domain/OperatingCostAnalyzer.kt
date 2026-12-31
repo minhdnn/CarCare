@@ -330,29 +330,16 @@ object OperatingCostAnalyzer {
         }
         val periodEndMs = endCal.timeInMillis
 
-        val rawPoints = buildList {
-            odoReferenceRecords.forEach { rec ->
-                if (rec.deletedAt == null && rec.odometer > 0) {
-                    add(rec.timestamp to rec.odometer)
-                }
-            }
-            checkpoints.forEach { cp ->
-                if (cp.odometer > 0) {
-                    add(cp.timestamp to cp.odometer)
-                }
-            }
+        val sanitized = OdoTimelineBoundsResolver.sanitizeTimeline(
+            records = odoReferenceRecords,
+            checkpoints = checkpoints
+        )
+        val timeline = buildList {
+            sanitized.validRecords.forEach { rec -> add(rec.timestamp to rec.odometer) }
+            sanitized.validCheckpoints.forEach { cp -> add(cp.timestamp to cp.odometer) }
         }.sortedWith(compareBy<Pair<Long, Int>> { it.first }.thenBy { it.second })
 
-        if (rawPoints.size < 2) return 0
-
-        // Build monotonically non-decreasing ODO timeline to ignore backwards noise
-        val timeline = ArrayList<Pair<Long, Int>>(rawPoints.size)
-        var maxSoFar = 0
-        for ((ts, odo) in rawPoints) {
-            val cleanOdo = maxOf(maxSoFar, odo)
-            maxSoFar = cleanOdo
-            timeline.add(ts to cleanOdo)
-        }
+        if (timeline.size < 2) return 0
 
         var driven = 0.0
         for (i in 0 until timeline.lastIndex) {

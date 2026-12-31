@@ -31,7 +31,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CareTaskGroups
@@ -58,7 +57,6 @@ import com.example.ui.common.FormatUtils
 import com.example.ui.common.LucideIcons
 import com.example.ui.common.OdoValidationFeedbackBanner
 import com.example.ui.common.ServiceLocationSelector
-import com.example.ui.common.appCardBorder
 import com.example.ui.common.carCareButtonContentColor
 import com.example.ui.common.carCareOutlinedTextFieldColors
 import com.example.ui.common.formatMoneyInputValue
@@ -180,9 +178,13 @@ fun BatchCareCheckInDialog(
         closeTestTag = "close_batch_care_dialog",
         dismissLabel = strings.cancel,
         confirmLabel = if (isVi) "Ghi nhận (${selectedTasks.size})" else "Log (${selectedTasks.size})",
-        confirmEnabled = selectedTasks.isNotEmpty() && parsedTs != null,
+        confirmEnabled = selectedTasks.isNotEmpty() && parsedTs != null && !odoBounds.isBlocked,
         confirmTestTag = "btn_confirm_batch_care",
         onConfirm = {
+            if (odoBounds.isBlocked) {
+                detailsExpanded = true
+                return@CarCareDialogFrame
+            }
             onConfirmBatchCheckIn(
                 selectedTasks,
                 parsedCost.coerceAtLeast(0.0),
@@ -192,7 +194,6 @@ fun BatchCareCheckInDialog(
                 locationText.trim(),
                 notesText.trim()
             )
-            onDismiss()
         }
     ) {
         CompactSearchTextField(
@@ -344,7 +345,7 @@ fun BatchCareCheckInDialog(
             errorMessage = dateError
         )
 
-        if (!detailsExpanded && odoBounds.hasWarning) {
+        if (!detailsExpanded && odoBounds.isBlocked) {
             OdoValidationFeedbackBanner(bounds = odoBounds, showBoundsHintWhenValid = false)
         }
 
@@ -371,6 +372,7 @@ fun BatchCareCheckInDialog(
                         else if (isVi) "Tùy chọn" else "Optional"
                     )
                 },
+                isError = odoBounds.isBlocked,
                 visualTransformation = odoVisualTransformation,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,

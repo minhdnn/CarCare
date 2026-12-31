@@ -9,6 +9,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +47,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +70,7 @@ import com.example.ui.common.ChartBarTopLabelsRow
 import com.example.ui.common.ChartSelectedBanner
 import com.example.ui.common.EmptyStateCard
 import com.example.ui.common.FormatUtils
+import com.example.ui.common.IgnoredOdoInlineText
 import com.example.ui.common.LucideIcons
 import com.example.ui.common.ScreenTopHeader
 import com.example.ui.common.SegmentedTabBar
@@ -115,7 +120,8 @@ fun FuelScreen(
     onOpenGarageSettingsClick: () -> Unit,
     onAddFuelClick: () -> Unit,
     onEditRecord: (MaintenanceRecord) -> Unit,
-    onExportCsvClick: () -> Unit
+    onExportCsvClick: () -> Unit,
+    ignoredRecordIds: Set<Long> = emptySet()
 ) {
     val colors = MaterialTheme.carCareColors
     val strings = LocalAppStrings.current
@@ -176,7 +182,8 @@ fun FuelScreen(
                 onSelectFuelAnchorPair = onSelectFuelAnchorPair,
                 onManageCheckpointsClick = onManageCheckpointsClick,
                 onAddFuelClick = onAddFuelClick,
-                onEditRecord = onEditRecord
+                onEditRecord = onEditRecord,
+                ignoredRecordIds = ignoredRecordIds
             )
             else -> CostAnalyticsSubTab(
                 analytics = operatingCostAnalytics,
@@ -190,7 +197,8 @@ fun FuelScreen(
                 onStepYear = onStepYear,
                 sixMonthsData = sixMonthsData,
                 onEditRecord = onEditRecord,
-                onExportCsvClick = onExportCsvClick
+                onExportCsvClick = onExportCsvClick,
+                ignoredRecordIds = ignoredRecordIds
             )
         }
     }
@@ -209,7 +217,8 @@ private fun FuelTrackingSubTab(
     onSelectFuelAnchorPair: (String?, String?) -> Unit,
     onManageCheckpointsClick: () -> Unit,
     onAddFuelClick: () -> Unit,
-    onEditRecord: (MaintenanceRecord) -> Unit
+    onEditRecord: (MaintenanceRecord) -> Unit,
+    ignoredRecordIds: Set<Long> = emptySet()
 ) {
     val strings = LocalAppStrings.current
     val language = LocalAppLanguage.current
@@ -401,6 +410,7 @@ private fun FuelTrackingSubTab(
                         visibleRecords.forEachIndexed { idx, record ->
                             FuelRecordCompactRow(
                                 record = record,
+                                isOdoIgnored = record.odometer > 0 && record.id in ignoredRecordIds,
                                 onClick = { onEditRecord(record) }
                             )
                             if (idx < visibleRecords.lastIndex || hasOverflow) {
@@ -497,7 +507,8 @@ internal data class FuelChartBarUi(
     val detailTitle: String,
     val displayAmount: Double,
     val rawCashAmount: Double,
-    val detailSubtitle: String?
+    val detailSubtitle: String?,
+    val isProvisional: Boolean = false
 )
 
 internal fun buildYearlyFuelChartBars(
@@ -524,6 +535,9 @@ internal fun buildYearlyFuelChartBars(
                     if (bar.activeMonthsCount > 0) {
                         add(if (isVi) "${bar.activeMonthsCount} tháng" else "${bar.activeMonthsCount} mos")
                     }
+                    if (bar.hasProvisionalMonths) {
+                        add(if (isVi) "Có tháng tạm tính theo nhịp chi" else "Includes projected month")
+                    }
                 }.joinToString(" • ")
             !isProratedMode && bar.fillCount > 0 ->
                 buildList {
@@ -549,7 +563,8 @@ internal fun buildYearlyFuelChartBars(
             detailTitle = if (isVi) "Năm ${bar.label}" else bar.label,
             displayAmount = displayVal,
             rawCashAmount = bar.fuelAmount,
-            detailSubtitle = subtitle
+            detailSubtitle = subtitle,
+            isProvisional = isProratedMode && bar.hasProvisionalMonths && bar.proratedFuelAmount > 0.0
         )
     }
 }
@@ -578,6 +593,9 @@ internal fun buildMonthlyFuelChartBars(
                         add("-${FormatUtils.formatMoneyCompact(bar.cutoffShiftedOutAmount, unitConfig, language)}")
                     }
                 }
+                if (bar.isProratedProvisional && bar.proratedFuelAmount > 0.0) {
+                    add(if (isVi) "Tạm tính theo nhịp chi" else "Projected from pace")
+                }
             }.joinToString(" • ")
         } else {
             buildList {
@@ -597,7 +615,8 @@ internal fun buildMonthlyFuelChartBars(
             detailTitle = if (isVi) "Tháng ${bar.monthLabel}" else bar.monthLabel,
             displayAmount = displayVal,
             rawCashAmount = bar.fuelAmount,
-            detailSubtitle = subtitle
+            detailSubtitle = subtitle,
+            isProvisional = isProratedMode && bar.isProratedProvisional && bar.proratedFuelAmount > 0.0
         )
     }
 }
@@ -733,11 +752,14 @@ private fun FuelSixMonthCanvasChartCard(
                 } else zeroMoneyText
             } else {
                 val activeYears = yearlyBars.filter { it.proratedFuelAmount > 0.0 }
-                if (activeYears.isNotEmpty()) {
-                    val avgPerYear = activeYears.sumOf { it.proratedFuelAmount } / activeYears.size
+                val finalizedYears = activeYears.filter { !it.hasProvisionalMonths }
+                val sourceYears = finalizedYears.ifEmpty { activeYears }
+                if (sourceYears.isNotEmpty()) {
+                    val avgPerYear = sourceYears.sumOf { it.proratedFuelAmount } / sourceYears.size
                     val avgLbl = if (isVi) "TB" else "Avg"
                     val yrSuffix = if (isVi) "/năm" else "/yr"
-                    "$avgLbl ${FormatUtils.formatMoneyCompact(avgPerYear, unitCfg, language)}$yrSuffix"
+                    val approxPrefix = if (finalizedYears.isEmpty()) "~" else ""
+                    "$avgLbl $approxPrefix${FormatUtils.formatMoneyCompact(avgPerYear, unitCfg, language)}$yrSuffix"
                 } else {
                     zeroMoneyText
                 }
@@ -747,11 +769,14 @@ private fun FuelSixMonthCanvasChartCard(
                 FormatUtils.formatMoneyCompact(monthlyBars.sumOf { it.fuelAmount }, unitCfg, language)
             } else {
                 val activeMonths = monthlyBars.filter { it.proratedFuelAmount > 0.0 }
-                if (activeMonths.isNotEmpty()) {
-                    val avgPerMonth = activeMonths.sumOf { it.proratedFuelAmount } / activeMonths.size
+                val finalizedMonths = activeMonths.filter { !it.isProratedProvisional }
+                val sourceMonths = finalizedMonths.ifEmpty { activeMonths }
+                if (sourceMonths.isNotEmpty()) {
+                    val avgPerMonth = sourceMonths.sumOf { it.proratedFuelAmount } / sourceMonths.size
                     val avgLbl = if (isVi) "TB" else "Avg"
                     val moSuffix = if (isVi) "/th" else "/mo"
-                    "$avgLbl ${FormatUtils.formatMoneyCompact(avgPerMonth, unitCfg, language)}$moSuffix"
+                    val approxPrefix = if (finalizedMonths.isEmpty()) "~" else ""
+                    "$avgLbl $approxPrefix${FormatUtils.formatMoneyCompact(avgPerMonth, unitCfg, language)}$moSuffix"
                 } else {
                     zeroMoneyText
                 }
@@ -924,7 +949,7 @@ private fun FuelSixMonthCanvasChartCard(
                         SelectionSheetOption(
                             value = 1,
                             label = if (isVi) "Bình quân" else "Prorated",
-                            subtitle = if (isVi) "Phân bổ chi phí theo số km chạy thực tế giữa các mốc" else "Prorate energy spend by actual distance between entries",
+                            subtitle = if (isVi) "Phân bổ theo số ngày giữa các lần đổ; lần đổ cuối tạm tính theo nhịp chi gần đây" else "Prorate spend by day between fills; latest open fill projected from recent pace",
                             accentColor = activeAccent,
                             selected = chartMode == 1,
                             testTag = "btn_fuel_chart_mode_prorated"
@@ -1091,13 +1116,20 @@ private fun FuelSixMonthCanvasChartCard(
                         val left = idx * slotWidth + (slotWidth - barWidth) / 2f
                         val top = size.height - barHeight
                         val isDimmed = selectedBarIndex != null && selectedBarIndex != idx
+                        val isProvisionalBar = activeBars.getOrNull(idx)?.isProvisional == true && amount > 0.0
+                        val alphaFactor = when {
+                            isProvisionalBar && isDimmed -> 0.24f
+                            isProvisionalBar -> 0.44f
+                            isDimmed -> 0.40f
+                            else -> 1f
+                        }
 
                         drawRoundRect(
                             brush = if (amount > 0.0) {
                                 Brush.verticalGradient(
                                     listOf(
-                                        topColor.copy(alpha = if (isDimmed) 0.40f else 1f),
-                                        bottomColor.copy(alpha = if (isDimmed) 0.40f else 1f)
+                                        topColor.copy(alpha = alphaFactor),
+                                        bottomColor.copy(alpha = alphaFactor)
                                     )
                                 )
                             } else {
@@ -1107,6 +1139,23 @@ private fun FuelSixMonthCanvasChartCard(
                             size = Size(barWidth, barHeight),
                             cornerRadius = radius
                         )
+
+                        if (isProvisionalBar) {
+                            val strokeW = 1.4.dp.toPx()
+                            drawRoundRect(
+                                color = activeAccent.copy(alpha = if (isDimmed) 0.45f else 0.90f),
+                                topLeft = Offset(left + strokeW / 2f, top + strokeW / 2f),
+                                size = Size(
+                                    (barWidth - strokeW).coerceAtLeast(1f),
+                                    (barHeight - strokeW).coerceAtLeast(1f)
+                                ),
+                                cornerRadius = radius,
+                                style = Stroke(
+                                    width = strokeW,
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -1119,13 +1168,54 @@ private fun FuelSixMonthCanvasChartCard(
                 accent = activeAccent,
                 isDense = isDenseBars
             )
+
+            if (isProratedMode && activeBars.any { it.isProvisional }) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.testTag("fuel_chart_provisional_legend")
+                ) {
+                    Canvas(modifier = Modifier.size(width = 14.dp, height = 10.dp)) {
+                        val strokeW = 1.2.dp.toPx()
+                        val cr = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+                        drawRoundRect(
+                            color = activeAccent.copy(alpha = 0.25f),
+                            size = size,
+                            cornerRadius = cr
+                        )
+                        drawRoundRect(
+                            color = activeAccent.copy(alpha = 0.85f),
+                            topLeft = Offset(strokeW / 2f, strokeW / 2f),
+                            size = Size(size.width - strokeW, size.height - strokeW),
+                            cornerRadius = cr,
+                            style = Stroke(
+                                width = strokeW,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 3f), 0f)
+                            )
+                        )
+                    }
+                    Text(
+                        text = if (isVi) {
+                            "Tạm tính theo nhịp chi (chưa có lần đổ kế tiếp)"
+                        } else {
+                            "Projected from recent pace (no next fill yet)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.5.sp,
+                        color = colors.textSecondary
+                    )
+                }
+            }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FuelRecordCompactRow(
     record: MaintenanceRecord,
+    isOdoIgnored: Boolean = false,
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.carCareColors
@@ -1188,19 +1278,48 @@ private fun FuelRecordCompactRow(
             Spacer(modifier = Modifier.height(2.dp))
             val effectiveLiters = record.fuelLiters?.takeIf { it > 0.0 }
                 ?: record.fuelPricePerLiter?.takeIf { it > 0.0 && record.cost > 0.0 }?.let { record.cost / it }
-            val details = buildList {
-                add(FormatUtils.formatDate(record.timestamp, datePattern, language))
-                if (effectiveLiters != null && effectiveLiters > 0.0) add(FormatUtils.formatLiters(effectiveLiters, unitCfg, language))
-                if (record.odometer > 0) add(FormatUtils.formatKm(record.odometer, unitCfg, language))
+            if (record.odometer > 0 && isOdoIgnored) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    val baseDetails = buildList {
+                        add(FormatUtils.formatDate(record.timestamp, datePattern, language))
+                        if (effectiveLiters != null && effectiveLiters > 0.0) {
+                            add(FormatUtils.formatLiters(effectiveLiters, unitCfg, language))
+                        }
+                    }
+                    Text(
+                        text = "${baseDetails.joinToString(" • ")} •",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFontFamily,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
+                    IgnoredOdoInlineText(
+                        odometer = record.odometer,
+                        unitConfig = unitCfg,
+                        language = language,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
+                }
+            } else {
+                val details = buildList {
+                    add(FormatUtils.formatDate(record.timestamp, datePattern, language))
+                    if (effectiveLiters != null && effectiveLiters > 0.0) add(FormatUtils.formatLiters(effectiveLiters, unitCfg, language))
+                    if (record.odometer > 0) add(FormatUtils.formatKm(record.odometer, unitCfg, language))
+                }
+                Text(
+                    text = details.joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = MonoFontFamily,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Text(
-                text = details.joinToString(" • "),
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = MonoFontFamily,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
         Spacer(modifier = Modifier.width(8.dp))
         Text(

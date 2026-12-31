@@ -28,7 +28,7 @@ An offline-first Android companion built with Kotlin and Jetpack Compose for tra
 - **Car Care Check-In & Batch Logging:** Tap any pinned care item for one-tap logging with instant **Undo** (`CareCheckInService`), use **Multi-Select Batch Check-In** (`BatchCareCheckInDialog`), or reorder/pin/unpin tasks (`ReorderCarCareTasksDialog`).
 
 ### 4. Fuel / Charging Analytics & Operating Cost Breakdown
-- **Fuel / Charging Sub-Tab (`FuelScreen` & `FuelMeasurementCard`):** Interactive 6-month spending Canvas chart, overall fuel/charging KPIs, and interval consumption measurement anchored between **ODO Checkpoints** (`ODO_CHECKPOINT`) or **Maintenance Milestones** (`MAINTENANCE`) via `FuelIntervalMeasurementUseCase`.
+- **Fuel / Charging Sub-Tab (`FuelScreen` & `FuelMeasurementCard`):** Interactive spending Canvas chart (with dashed provisional projection for open latest fill-ups based on recent pace), overall fuel/charging KPIs, and interval consumption measurement anchored between **ODO Checkpoints** (`ODO_CHECKPOINT`) or **Maintenance Milestones** (`MAINTENANCE`) via `FuelIntervalMeasurementUseCase`.
 - **Operating Cost Overview (`CostAnalyticsSubTab`):** Filter by **All-Time**, **Year**, or **Month**; compare actual spending against day-prorated monthly and annual averages (`OperatingCostAnalyzer`, `ExpenseAnalyticsCalculator`); inspect category and tag breakdowns; and export CSV reports.
 
 ### 5. Expense Tags, Secondary Labels & Default Mappings
@@ -77,18 +77,19 @@ app/src/main/java/com/example/
 ├── MainActivity.kt               # Edge-to-edge host, adaptive navigation, SAF export/import, dialog routing
 ├── data/
 │   ├── backup/                   # BackupManager (JSON v5 export & v2–v5 backward-compatible restore)
-│   ├── honda/                    # HondaCityMaintenanceDefaults
+│   ├── defaults/                 # HondaCityMaintenanceDefaults
 │   ├── local/                    # AppDatabase (v8) and 10 Room DAOs
 │   ├── model/                    # Room entities, VehicleUnitConfig, ExpenseCategories, LocationCatalog, QuickActions, TodoNotes
-│   └── repository/               # CarCareRepository
+│   └── repository/               # CarCareRepository, CheckpointRepository, ExpenseTagRepository
 ├── domain/                       # FuelIntervalMeasurementUseCase, OperatingCostAnalyzer, ExpenseAnalyticsCalculator,
-│                                 # CareCheckInService, CarCareSeeder, CarCareCleanupPolicy, CheckpointRepository,
-│                                 # ExpenseTagRepository, DefaultExpenseTagResolver, CarCareOrderHelper
+│                                 # CareCheckInService, CarCareSeeder, CarCareCleanupPolicy, DefaultExpenseTagResolver,
+│                                 # CarCareOrderHelper, MaintenanceTodoTrashPolicy
 └── ui/
     ├── common/                   # Shared components, Canvas charts, Lucide & category icons, formatters, tag badges
     ├── dialogs/                  # Vehicle, fuel/charging, expense, batch check-in, checkpoints, locations, tags, backup & settings sheets
     ├── i18n/                     # AppStrings (Vietnamese & English localization)
-    ├── screens/                  # DashboardScreen, FuelScreen, CostAnalyticsSubTab, HistoryScreen, RemindersScreen
+    ├── navigation/               # CarCareDialogHost
+    ├── screens/                  # DashboardScreen (+ dashboard/HeroTelemetryCard), FuelScreen, CostAnalyticsSubTab, HistoryScreen, RemindersScreen
     ├── theme/                    # Light/Dark Color & carCareColors tokens, Typography, Shapes
     └── viewmodel/                # CarCareViewModel
 ```
@@ -117,4 +118,4 @@ Open the project in Android Studio and run the `app` configuration on an emulato
 ./gradlew :app:testDebugUnitTest
 ```
 
-The test suite (`app/src/test/java/com/example/`) includes 8 test classes covering domain analytics, annual/monthly proration, fuel/EV interval consumption, EV seeding & location catalog behavior, 30-day trash retention, backup compatibility, and Robolectric database migrations.
+The test suite (`app/src/test/java/com/example/`) includes 13 test classes covering domain analytics, annual/monthly proration, fuel/EV interval consumption, strict monotonic ODO validation, number formatting, back navigation, Compose UI, EV seeding & location catalog behavior, 30-day trash retention, backup compatibility, and Robolectric database migrations.

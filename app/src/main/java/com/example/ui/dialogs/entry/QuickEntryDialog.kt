@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,10 +34,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.model.CurrencyOption
 import com.example.data.model.ExpenseCategories
 import com.example.data.model.LocalLocationCatalog
 import com.example.data.model.LocationCatalog
@@ -62,7 +59,6 @@ import com.example.ui.common.LucideIcons
 import com.example.ui.common.OdoValidationFeedbackBanner
 import com.example.ui.common.QuickChoicePill
 import com.example.ui.common.ServiceLocationSelector
-import com.example.ui.common.appCardBorder
 import com.example.ui.common.carCareOutlinedTextFieldColors
 import com.example.ui.common.formatMoneyInputValue
 import com.example.ui.common.parseMoneyInput
@@ -387,13 +383,14 @@ fun QuickEntryDialog(
         dismissLabel = strings.cancel,
         confirmLabel = if (isVi) "Lưu lịch sử" else "Save Log",
         confirmColor = resolvedHeaderAccent,
+        confirmEnabled = !odoBounds.isBlocked,
         confirmTestTag = "confirm_quick_entry_btn",
         onDismiss = onDismiss,
         onConfirm = {
             attemptedSubmit = true
             val validTs = parsedTimestamp
             val validExpiryDays = if (isExpiryRequired) parsedExpiryDays?.takeIf { it > 0L } else 0L
-            if (validTs == null || titleText.isBlank() || costText.isBlank() || (isExpiryRequired && validExpiryDays == null)) {
+            if (validTs == null || titleText.isBlank() || costText.isBlank() || (isExpiryRequired && validExpiryDays == null) || odoBounds.isBlocked) {
                 return@CarCareDialogFrame
             }
             val odo = odoText.toIntOrNull() ?: 0
@@ -689,6 +686,7 @@ fun QuickEntryDialog(
                         else if (isVi) "Tùy chọn" else "Optional"
                     )
                 },
+                isError = odoBounds.isBlocked,
                 visualTransformation = odoVisualTransformation,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,

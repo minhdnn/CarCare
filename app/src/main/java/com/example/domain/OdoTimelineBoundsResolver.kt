@@ -32,6 +32,16 @@ data class OdoTimelinePoint(
     val odometer: Int
 )
 
+data class OdoSanitizedTimeline(
+    val validRecords: List<MaintenanceRecord> = emptyList(),
+    val validCheckpoints: List<OdoCheckpointEntity> = emptyList(),
+    val ignoredRecordIds: Set<Long> = emptySet(),
+    val ignoredCheckpointIds: Set<Long> = emptySet()
+) {
+    fun isRecordIgnored(recordId: Long): Boolean = recordId > 0L && recordId in ignoredRecordIds
+    fun isCheckpointIgnored(checkpointId: Long): Boolean = checkpointId > 0L && checkpointId in ignoredCheckpointIds
+}
+
 data class OdoTimelineBoundsResult(
     val targetTimestamp: Long,
     val enteredOdo: Int?,
@@ -43,7 +53,8 @@ data class OdoTimelineBoundsResult(
     val isAboveMax: Boolean = false
 ) {
     val hasBounds: Boolean get() = minBound != null || maxBound != null
-    val hasWarning: Boolean get() = isBelowMin || isAboveMax
+    val isBlocked: Boolean get() = isBelowMin || isAboveMax
+    val hasWarning: Boolean get() = isBlocked
 
     fun formatBoundsHint(
         unitConfig: VehicleUnitConfig,
@@ -52,29 +63,29 @@ data class OdoTimelineBoundsResult(
     ): String? {
         val isVi = language == AppLanguage.VI
         return when {
-            minBound != null && maxBound != null && minBound <= maxBound -> {
+            minBound != null && maxBound != null && minBound < maxBound -> {
                 val minStr = FormatUtils.formatKm(minBound, unitConfig, language)
                 val maxStr = FormatUtils.formatKm(maxBound, unitConfig, language)
-                if (isVi) "Khoảng ODO hợp lý cho ngày này: $minStr – $maxStr"
-                else "Expected ODO range for this date: $minStr – $maxStr"
+                if (isVi) "ODO hợp lệ cho ngày này: lớn hơn $minStr và nhỏ hơn $maxStr"
+                else "Valid ODO for this date: greater than $minStr and less than $maxStr"
             }
             minBound != null && minBoundTimestamp != null -> {
                 val minStr = FormatUtils.formatKm(minBound, unitConfig, language)
                 val dateStr = FormatUtils.formatDateShort(minBoundTimestamp, datePattern, language)
-                if (isVi) "Mốc ngày gần nhất trước đó ($dateStr): $minStr"
-                else "Nearest earlier day ($dateStr): $minStr"
+                if (isVi) "Phải lớn hơn mốc trước đó ($dateStr): $minStr"
+                else "Must be greater than earlier reading ($dateStr): $minStr"
             }
             maxBound != null && maxBoundTimestamp != null -> {
                 val maxStr = FormatUtils.formatKm(maxBound, unitConfig, language)
                 val dateStr = FormatUtils.formatDateShort(maxBoundTimestamp, datePattern, language)
-                if (isVi) "Mốc ngày gần nhất sau đó ($dateStr): $maxStr"
-                else "Nearest later day ($dateStr): $maxStr"
+                if (isVi) "Phải nhỏ hơn mốc sau đó ($dateStr): $maxStr"
+                else "Must be less than later reading ($dateStr): $maxStr"
             }
             else -> null
         }
     }
 
-    fun formatWarningMessage(
+    fun formatErrorMessage(
         unitConfig: VehicleUnitConfig,
         datePattern: DateFormatPattern,
         language: AppLanguage
@@ -86,11 +97,11 @@ data class OdoTimelineBoundsResult(
             val minStr = FormatUtils.formatKm(minBound, unitConfig, language)
             val dateStr = minBoundTimestamp?.let { FormatUtils.formatDateShort(it, datePattern, language) }
             if (isVi) {
-                if (dateStr != null) "ODO $odoStr thấp hơn mốc ngày gần nhất trước đó ($dateStr: $minStr)."
-                else "ODO $odoStr thấp hơn mốc ngày trước đó ($minStr)."
+                if (dateStr != null) "ODO $odoStr nhỏ hơn hoặc bằng mốc trước đó ($dateStr: $minStr)."
+                else "ODO $odoStr nhỏ hơn hoặc bằng mốc trước đó ($minStr)."
             } else {
-                if (dateStr != null) "ODO $odoStr is lower than the nearest earlier day ($dateStr: $minStr)."
-                else "ODO $odoStr is lower than the earlier day ($minStr)."
+                if (dateStr != null) "ODO $odoStr is less than or equal to an earlier valid reading ($dateStr: $minStr)."
+                else "ODO $odoStr is less than or equal to an earlier valid reading ($minStr)."
             }
         } else null
 
@@ -98,11 +109,11 @@ data class OdoTimelineBoundsResult(
             val maxStr = FormatUtils.formatKm(maxBound, unitConfig, language)
             val dateStr = maxBoundTimestamp?.let { FormatUtils.formatDateShort(it, datePattern, language) }
             if (isVi) {
-                if (dateStr != null) "ODO $odoStr cao hơn mốc ngày gần nhất sau đó ($dateStr: $maxStr)."
-                else "ODO $odoStr cao hơn mốc ngày sau đó ($maxStr)."
+                if (dateStr != null) "ODO $odoStr lớn hơn hoặc bằng mốc sau đó ($dateStr: $maxStr)."
+                else "ODO $odoStr lớn hơn hoặc bằng mốc sau đó ($maxStr)."
             } else {
-                if (dateStr != null) "ODO $odoStr is higher than the nearest later day ($dateStr: $maxStr)."
-                else "ODO $odoStr is higher than the later day ($maxStr)."
+                if (dateStr != null) "ODO $odoStr is greater than or equal to a later valid reading ($dateStr: $maxStr)."
+                else "ODO $odoStr is greater than or equal to a later valid reading ($maxStr)."
             }
         } else null
 
@@ -110,16 +121,134 @@ data class OdoTimelineBoundsResult(
             .takeIf { it.isNotEmpty() }
             ?.joinToString(" ")
             ?.let { msg ->
-                val suffix = if (isVi) " Hãy kiểm tra lại ngày nhập hoặc số ODO." else " Please verify the date or ODO."
+                val suffix = if (isVi) " Không thể lưu ODO này." else " Cannot save this ODO."
                 msg + suffix
             }
     }
+
+    fun formatWarningMessage(
+        unitConfig: VehicleUnitConfig,
+        datePattern: DateFormatPattern,
+        language: AppLanguage
+    ): String? = formatErrorMessage(unitConfig, datePattern, language)
 }
 
 object OdoTimelineBoundsResolver {
+    private sealed class TimelineEntry(
+        val timestamp: Long,
+        val odometer: Int
+    ) {
+        class RecordEntry(val record: MaintenanceRecord) : TimelineEntry(record.timestamp, record.odometer)
+        class CheckpointEntry(val checkpoint: OdoCheckpointEntity) : TimelineEntry(checkpoint.timestamp, checkpoint.odometer)
+    }
+
     fun dayKey(timestamp: Long, timeZone: TimeZone = TimeZone.getDefault()): Int {
         val cal = Calendar.getInstance(timeZone).apply { timeInMillis = timestamp }
         return (cal.get(Calendar.YEAR) * 1000) + cal.get(Calendar.DAY_OF_YEAR)
+    }
+
+    fun sanitizeTimeline(
+        records: List<MaintenanceRecord>,
+        checkpoints: List<OdoCheckpointEntity>,
+        excludingRecordId: Long = 0L,
+        excludingCheckpointId: Long = 0L,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): OdoSanitizedTimeline {
+        val activeRecords = records.filter {
+            it.deletedAt == null && it.odometer > 0 && (excludingRecordId <= 0L || it.id != excludingRecordId)
+        }
+        val activeCheckpoints = checkpoints.filter {
+            it.odometer > 0 && (excludingCheckpointId <= 0L || it.id != excludingCheckpointId)
+        }
+
+        val entries = buildList<TimelineEntry> {
+            activeRecords.forEach { add(TimelineEntry.RecordEntry(it)) }
+            activeCheckpoints.forEach { add(TimelineEntry.CheckpointEntry(it)) }
+        }
+
+        val entriesByDay = entries.groupBy { dayKey(it.timestamp, timeZone) }
+        val sortedDays = entriesByDay.keys.sorted()
+
+        val validRecords = mutableListOf<MaintenanceRecord>()
+        val validCheckpoints = mutableListOf<OdoCheckpointEntity>()
+        val ignoredRecordIds = mutableSetOf<Long>()
+        val ignoredCheckpointIds = mutableSetOf<Long>()
+
+        var committedDayMaxValidOdo = 0
+        for (day in sortedDays) {
+            val dayEntries = entriesByDay[day].orEmpty()
+                .sortedWith(compareBy<TimelineEntry> { it.timestamp }.thenBy { it.odometer })
+            var currentDayMaxValidOdo = 0
+            for (entry in dayEntries) {
+                val isInvalid = committedDayMaxValidOdo > 0 && entry.odometer <= committedDayMaxValidOdo
+                when (entry) {
+                    is TimelineEntry.RecordEntry -> {
+                        if (isInvalid) {
+                            if (entry.record.id > 0L) {
+                                ignoredRecordIds.add(entry.record.id)
+                            }
+                        } else {
+                            validRecords.add(entry.record)
+                            if (entry.odometer > currentDayMaxValidOdo) {
+                                currentDayMaxValidOdo = entry.odometer
+                            }
+                        }
+                    }
+                    is TimelineEntry.CheckpointEntry -> {
+                        if (isInvalid) {
+                            if (entry.checkpoint.id > 0L) {
+                                ignoredCheckpointIds.add(entry.checkpoint.id)
+                            }
+                        } else {
+                            validCheckpoints.add(entry.checkpoint)
+                            if (entry.odometer > currentDayMaxValidOdo) {
+                                currentDayMaxValidOdo = entry.odometer
+                            }
+                        }
+                    }
+                }
+            }
+            if (currentDayMaxValidOdo > committedDayMaxValidOdo) {
+                committedDayMaxValidOdo = currentDayMaxValidOdo
+            }
+        }
+
+        return OdoSanitizedTimeline(
+            validRecords = validRecords,
+            validCheckpoints = validCheckpoints,
+            ignoredRecordIds = ignoredRecordIds,
+            ignoredCheckpointIds = ignoredCheckpointIds
+        )
+    }
+
+    fun resolveVehicleOdoState(
+        records: List<MaintenanceRecord>,
+        checkpoints: List<OdoCheckpointEntity>,
+        fallbackCreatedAt: Long = 0L,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Pair<Int, Long> {
+        val sanitized = sanitizeTimeline(records, checkpoints, timeZone = timeZone)
+        val peakRec = sanitized.validRecords.maxWithOrNull(
+            compareBy<MaintenanceRecord> { it.odometer }.thenBy { it.timestamp }.thenBy { it.id }
+        )
+        val peakCp = sanitized.validCheckpoints.maxWithOrNull(
+            compareBy<OdoCheckpointEntity> { it.odometer }.thenBy { it.timestamp }.thenBy { it.id }
+        )
+        val peakOdo = maxOf(peakRec?.odometer ?: 0, peakCp?.odometer ?: 0)
+        val peakTs = when {
+            peakOdo <= 0 -> fallbackCreatedAt
+            peakCp != null && peakRec != null -> {
+                when {
+                    peakCp.odometer > peakRec.odometer -> peakCp.timestamp
+                    peakRec.odometer > peakCp.odometer -> peakRec.timestamp
+                    else -> maxOf(peakCp.timestamp, peakRec.timestamp)
+                }
+            }
+            peakCp != null -> peakCp.timestamp
+            peakRec != null -> peakRec.timestamp
+            else -> fallbackCreatedAt
+        }
+        return peakOdo to peakTs
     }
 
     fun resolveBounds(
@@ -132,29 +261,20 @@ object OdoTimelineBoundsResolver {
         excludingCheckpointId: Long = 0L,
         timeZone: TimeZone = TimeZone.getDefault()
     ): OdoTimelineBoundsResult {
-        val excludedOdo = when {
-            excludingRecordId > 0L -> records.firstOrNull { it.id == excludingRecordId }?.odometer
-            excludingCheckpointId > 0L -> checkpoints.firstOrNull { it.id == excludingCheckpointId }?.odometer
-            else -> null
-        }
+        val sanitized = sanitizeTimeline(
+            records = records,
+            checkpoints = checkpoints,
+            excludingRecordId = excludingRecordId,
+            excludingCheckpointId = excludingCheckpointId,
+            timeZone = timeZone
+        )
 
         val points = buildList {
-            records.forEach { rec ->
-                if (rec.deletedAt == null && rec.odometer > 0 && rec.id != excludingRecordId) {
-                    add(OdoTimelinePoint(timestamp = rec.timestamp, odometer = rec.odometer))
-                }
+            sanitized.validRecords.forEach { rec ->
+                add(OdoTimelinePoint(timestamp = rec.timestamp, odometer = rec.odometer))
             }
-            checkpoints.forEach { cp ->
-                if (cp.odometer > 0 && cp.id != excludingCheckpointId) {
-                    add(OdoTimelinePoint(timestamp = cp.timestamp, odometer = cp.odometer))
-                }
-            }
-            if (vehicle != null &&
-                vehicle.currentOdo > 0 &&
-                vehicle.lastOdoUpdatedAt > 0L &&
-                vehicle.currentOdo != excludedOdo
-            ) {
-                add(OdoTimelinePoint(timestamp = vehicle.lastOdoUpdatedAt, odometer = vehicle.currentOdo))
+            sanitized.validCheckpoints.forEach { cp ->
+                add(OdoTimelinePoint(timestamp = cp.timestamp, odometer = cp.odometer))
             }
         }
 
@@ -172,8 +292,8 @@ object OdoTimelineBoundsResolver {
         val maxBoundTimestamp = newerPoints?.minByOrNull { it.timestamp }?.timestamp
 
         val validEntered = enteredOdo?.takeIf { it > 0 }
-        val isBelowMin = validEntered != null && minBound != null && validEntered < minBound
-        val isAboveMax = validEntered != null && maxBound != null && validEntered > maxBound
+        val isBelowMin = validEntered != null && minBound != null && validEntered <= minBound
+        val isAboveMax = validEntered != null && maxBound != null && validEntered >= maxBound
 
         return OdoTimelineBoundsResult(
             targetTimestamp = targetTimestamp,

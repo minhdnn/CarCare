@@ -51,11 +51,11 @@ import com.example.domain.FuelAnchorIntervalSummary
 import com.example.domain.FuelAnchorMode
 import com.example.domain.FuelAnchorPoint
 import com.example.domain.FuelAnchorSource
+import com.example.domain.OdoTimelineBoundsResolver
 import com.example.ui.common.AppUiTokens
 import com.example.ui.common.CarCareDialogFrame
 import com.example.ui.common.FormatUtils
 import com.example.ui.common.LucideIcons
-import com.example.ui.common.appCardBorder
 import com.example.ui.common.carCareButtonContentColor
 import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.LocalAppStrings
@@ -639,14 +639,23 @@ private fun AnchorEndpointSummary(
         ) {
             val colors = MaterialTheme.carCareColors
             if (anchor != null) {
-                val isCp = anchor.source == FuelAnchorSource.CHECKPOINT
-                val badgeColor = if (isCp) colors.mint else accent
+                val (badgeLabel, badgeColor) = when (anchor.source) {
+                    FuelAnchorSource.CHECKPOINT -> "CP" to colors.mint
+                    FuelAnchorSource.FUEL -> (
+                        if (unitCfg.isElectric) {
+                            if (isVi) "Sạc" else "EV"
+                        } else {
+                            if (isVi) "Xăng" else "Fuel"
+                        }
+                    ) to colors.amber
+                    FuelAnchorSource.MAINTENANCE -> (if (isVi) "BD" else "Svc") to accent
+                }
                 Surface(
                     shape = RoundedCornerShape(4.dp),
                     color = badgeColor.copy(alpha = 0.14f)
                 ) {
                     Text(
-                        text = if (isCp) "CP" else if (isVi) "BD" else "Svc",
+                        text = badgeLabel,
                         style = MaterialTheme.typography.labelSmall,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
@@ -717,7 +726,7 @@ private fun FuelAnchorPickerDialog(
         endPt != null &&
         startPt.key != endPt.key &&
         startPt.odometer != endPt.odometer &&
-        startPt.timestamp != endPt.timestamp
+        OdoTimelineBoundsResolver.dayKey(startPt.timestamp) != OdoTimelineBoundsResolver.dayKey(endPt.timestamp)
 
     val colors = MaterialTheme.carCareColors
     CarCareDialogFrame(
@@ -833,9 +842,17 @@ private fun FuelAnchorPickerDialog(
                 val isPendingFirst = pendingFirstKey == pt.key
                 val isDraftStart = pendingFirstKey == null && draftStartKey == pt.key
                 val isDraftEnd = pendingFirstKey == null && draftEndKey == pt.key
-                val isCheckpoint = pt.source == FuelAnchorSource.CHECKPOINT
-                val sourceColor = if (isCheckpoint) colors.mint else accent
-                val sourceLabel = if (isCheckpoint) "Check-in" else if (isVi) "BD" else "Svc"
+                val (sourceLabel, sourceColor) = when (pt.source) {
+                    FuelAnchorSource.CHECKPOINT -> "Check-in" to colors.mint
+                    FuelAnchorSource.FUEL -> (
+                        if (unitCfg.isElectric) {
+                            if (isVi) "Sạc EV" else "EV"
+                        } else {
+                            if (isVi) "Đổ xăng" else "Fuel"
+                        }
+                    ) to colors.amber
+                    FuelAnchorSource.MAINTENANCE -> (if (isVi) "BD" else "Svc") to accent
+                }
 
                 val cardBorderColor = when {
                     isPendingFirst -> colors.amber
@@ -868,7 +885,9 @@ private fun FuelAnchorPickerDialog(
                             } else {
                                 val firstPt = eligibleAnchors.firstOrNull { it.key == firstKey }
                                 if (firstPt != null) {
-                                    if (firstPt.odometer == pt.odometer || firstPt.timestamp == pt.timestamp) {
+                                    if (firstPt.odometer == pt.odometer ||
+                                        OdoTimelineBoundsResolver.dayKey(firstPt.timestamp) == OdoTimelineBoundsResolver.dayKey(pt.timestamp)
+                                    ) {
                                         validationHint = if (isVi) {
                                             "Chọn 2 mốc khác ${unitCfg.distance.shortSymbol} và ngày"
                                         } else {

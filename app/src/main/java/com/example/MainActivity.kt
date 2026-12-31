@@ -14,9 +14,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -25,16 +23,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,15 +36,12 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -140,6 +129,7 @@ fun CarCareApp(viewModel: CarCareViewModel = viewModel()) {
     val dashboardTaskItems by viewModel.dashboardTaskItems.collectAsStateWithLifecycle()
     val records by viewModel.currentVehicleRecords.collectAsStateWithLifecycle()
     val fuelRecords by viewModel.currentVehicleFuelRecords.collectAsStateWithLifecycle()
+    val sanitizedOdoTimeline by viewModel.sanitizedOdoTimeline.collectAsStateWithLifecycle()
     val latestOdoCheckIn by viewModel.latestOdoCheckIn.collectAsStateWithLifecycle()
     val monthlySummary by viewModel.monthlySummary.collectAsStateWithLifecycle()
     val sixMonthsBreakdown by viewModel.sixMonthsBreakdown.collectAsStateWithLifecycle()
@@ -522,6 +512,7 @@ fun CarCareApp(viewModel: CarCareViewModel = viewModel()) {
                                     hiddenCareTasksCount = allTasks.count { !it.isArchived && !it.isPinnedToQuickActions },
                                     onManageCheckpointsClick = { viewModel.showOdoCheckpointDialog.value = true },
                                     latestOdoCheckIn = latestOdoCheckIn,
+                                    ignoredRecordIds = sanitizedOdoTimeline.ignoredRecordIds,
                                     fuelAnalytics = fuelAnalytics,
                                     onNavigateToFuel = {
                                         costSubTab = 0
@@ -567,13 +558,15 @@ fun CarCareApp(viewModel: CarCareViewModel = viewModel()) {
                                             viewModel.showAddFuelDialog.value = true
                                         },
                                         onEditRecord = { record -> viewModel.editingRecord.value = record },
-                                        onExportCsvClick = { triggerCsvExport() }
+                                        onExportCsvClick = { triggerCsvExport() },
+                                        ignoredRecordIds = sanitizedOdoTimeline.ignoredRecordIds
                                     )
                                 }
 
                                 2 -> HistoryScreen(
                                     activeVehicle = activeVehicle,
                                     records = records,
+                                    ignoredRecordIds = sanitizedOdoTimeline.ignoredRecordIds,
                                     onOpenGarageSettingsClick = { openGarageAndSettings() },
                                     onEditRecord = { record -> viewModel.editingRecord.value = record },
                                     onAddNewRecordClick = { viewModel.openQuickEntry("SERVICE") }
