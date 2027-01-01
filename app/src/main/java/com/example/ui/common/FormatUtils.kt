@@ -169,6 +169,25 @@ object FormatUtils {
         return "${formatNumber(volumeValue, 1, symbols)} ${unitConfig.volume.shortSymbol}"
     }
 
+    fun formatVolumeCompact(
+        volumeValue: Double,
+        unitConfig: VehicleUnitConfig = currentUnitConfig,
+        language: AppLanguage = currentLanguage,
+        numberFormat: NumberFormatPattern = currentNumberFormat,
+        includeUnit: Boolean = true
+    ): String {
+        val symbols = symbolsFor(language, unitConfig.currency, numberFormat)
+        val absVal = abs(volumeValue)
+        val sign = if (volumeValue < 0.0) "-" else ""
+        val numStr = when {
+            absVal <= 0.0 -> "0"
+            absVal >= 1_000.0 -> "${formatDecimalTrimZero(absVal / 1_000.0, 1, symbols)}k"
+            absVal >= 100.0 -> formatNumber(absVal.roundToLong().toDouble(), 0, symbols)
+            else -> formatDecimalTrimZero(absVal, 1, symbols)
+        }
+        return if (includeUnit) "$sign$numStr ${unitConfig.volume.shortSymbol}" else "$sign$numStr"
+    }
+
     fun formatConsumption(
         volumePer100Distance: Double,
         unitConfig: VehicleUnitConfig = currentUnitConfig,

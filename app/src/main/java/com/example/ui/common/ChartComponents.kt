@@ -40,6 +40,8 @@ internal fun ChartSelectedBanner(
     valueText: String,
     accent: Color,
     subtitle: String? = null,
+    secondaryValueText: String? = null,
+    secondaryAccent: Color = accent,
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.carCareColors
@@ -49,7 +51,7 @@ internal fun ChartSelectedBanner(
         border = appCardBorder(accent.copy(alpha = 0.38f)),
         modifier = modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -65,23 +67,46 @@ internal fun ChartSelectedBanner(
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = valueText,
-                    fontFamily = MonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = valueText,
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (!secondaryValueText.isNullOrBlank()) {
+                        Text(
+                            text = "•",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textTertiary
+                        )
+                        Text(
+                            text = secondaryValueText,
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = secondaryAccent,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
             }
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = MonoFontFamily,
+                    fontSize = 9.5.sp,
+                    lineHeight = 13.sp,
                     color = colors.textSecondary,
-                    modifier = Modifier.padding(top = 3.dp)
+                    modifier = Modifier.padding(top = 2.dp)
                 )
             }
         }

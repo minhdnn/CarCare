@@ -33,6 +33,7 @@ data class MonthSpendBar(
     val insuranceInspectionAmount: Double = 0.0,
     val proratedFuelAmount: Double = 0.0,
     val proratedFuelLiters: Double = 0.0,
+    val cashFuelLiters: Double = 0.0,
     val proratedCoveredDays: Double = 0.0,
     val daysInMonth: Int = 30,
     val cutoffShiftedInAmount: Double = 0.0,
@@ -61,6 +62,7 @@ data class FuelYearSpendBar(
     val fuelAmount: Double,
     val proratedFuelAmount: Double,
     val proratedFuelLiters: Double,
+    val cashFuelLiters: Double = 0.0,
     val activeMonthsCount: Int,
     val fillCount: Int,
     val hasProvisionalMonths: Boolean = false,
@@ -68,6 +70,9 @@ data class FuelYearSpendBar(
 ) {
     val monthlyAvgProratedAmount: Double
         get() = if (activeMonthsCount > 0) proratedFuelAmount / activeMonthsCount.toDouble() else 0.0
+
+    val monthlyAvgProratedLiters: Double
+        get() = if (activeMonthsCount > 0) proratedFuelLiters / activeMonthsCount.toDouble() else 0.0
 }
 
 data class FuelAnalytics(

@@ -331,4 +331,137 @@ class AnnualChartLogicTest {
         assertEquals(22.0, bars[1].proratedFuelLiters, 0.01)
         assertTrue(bars[1].isProratedProvisional)
     }
+
+    @Test
+    fun fuelComboChart_tracksCashAndProratedVolumesSeparatelyAcrossMonthlyAndYearlyOptions() {
+        // Fill 1: Dec 26 2025 -> 1,000,000 VND, 40L (fuelLiters null, price = 25,000 -> recovered 40L)
+        // Fill 2: Jan 5 2026  ->   800,000 VND, 32L
+        // Cross-year Dec 27..31 (5 days in 2025) + Jan 1..5 (5 days in 2026) -> 20L prorated to 2025, 20L + 32L = 52L to 2026
+        val records = listOf(
+            MaintenanceRecord(
+                id = 1L,
+                vehicleId = 1L,
+                title = "Đổ xăng",
+                type = "FUEL",
+                cost = 1_000_000.0,
+                timestamp = makeTs(2025, Calendar.DECEMBER, 26),
+                fuelLiters = null,
+                fuelPricePerLiter = 25_000.0
+            ),
+            MaintenanceRecord(
+                id = 2L,
+                vehicleId = 1L,
+                title = "Đổ xăng",
+                type = "FUEL",
+                cost = 800_000.0,
+                timestamp = makeTs(2026, Calendar.JANUARY, 5),
+                fuelLiters = 32.0,
+                fuelPricePerLiter = 25_000.0
+            )
+        )
+
+        val monthlyBars = com.example.domain.FuelIntervalMeasurementUseCase.computeMonthlyBreakdown(
+            records = records,
+            monthsCount = 2,
+            endYear = 2026,
+            endMonthZeroBased = Calendar.JANUARY
+        )
+        assertEquals(40.0, monthlyBars[0].cashFuelLiters, 0.05)
+        assertEquals(32.0, monthlyBars[1].cashFuelLiters, 0.05)
+        assertEquals(72.0, monthlyBars.sumOf { it.proratedFuelLiters }, 0.1)
+
+        val monthlyProratedUi = com.example.ui.screens.buildMonthlyFuelChartBars(monthlyBars, isProratedMode = true)
+        val monthlyCashUi = com.example.ui.screens.buildMonthlyFuelChartBars(monthlyBars, isProratedMode = false)
+        assertEquals(monthlyBars[0].proratedFuelLiters, monthlyProratedUi[0].displayVolume, 0.05)
+        assertEquals(40.0, monthlyCashUi[0].displayVolume, 0.05)
+        assertEquals(32.0, monthlyCashUi[1].displayVolume, 0.05)
+
+        val yearlyBars = com.example.domain.FuelIntervalMeasurementUseCase.computeYearlyFuelBreakdown(
+            records = records,
+            yearsCount = 2,
+            endYear = 2026
+        )
+        assertEquals(40.0, yearlyBars[0].cashFuelLiters, 0.05)
+        assertEquals(32.0, yearlyBars[1].cashFuelLiters, 0.05)
+        assertEquals(72.0, yearlyBars.sumOf { it.proratedFuelLiters }, 0.1)
+
+        val yearlyProratedUi = com.example.ui.screens.buildYearlyFuelChartBars(yearlyBars, isProratedMode = true)
+        val yearlyCashUi = com.example.ui.screens.buildYearlyFuelChartBars(yearlyBars, isProratedMode = false)
+        assertEquals(yearlyBars[0].proratedFuelLiters, yearlyProratedUi[0].displayVolume, 0.05)
+        assertEquals(40.0, yearlyCashUi[0].displayVolume, 0.05)
+        assertEquals(32.0, yearlyCashUi[1].displayVolume, 0.05)
+    }
+
+    @Test
+    fun formatVolumeCompact_respectsLitersGallonsAndKwhConfigs() {
+        val litCfg = com.example.data.model.VehicleUnitConfig(
+            volume = com.example.data.model.VolumeUnit.LITERS
+        )
+        val galCfg = com.example.data.model.VehicleUnitConfig(
+            currency = com.example.data.model.CurrencyOption.USD,
+            distance = com.example.data.model.DistanceUnit.MILES,
+            volume = com.example.data.model.VolumeUnit.GALLONS
+        )
+        val evCfg = com.example.data.model.VehicleUnitConfig(
+            volume = com.example.data.model.VolumeUnit.KWH,
+            powertrain = com.example.data.model.VehiclePowertrain.EV
+        )
+
+        assertTrue(FormatUtils.formatVolumeCompact(1250.0, litCfg, com.example.data.model.AppLanguage.EN).endsWith("L"))
+        assertEquals("14.5 gal", FormatUtils.formatVolumeCompact(14.5, galCfg, com.example.data.model.AppLanguage.EN))
+        assertTrue(FormatUtils.formatVolumeCompact(320.0, evCfg, com.example.data.model.AppLanguage.VI).endsWith("kWh"))
+    }
+
+    @Test
+    fun computeFuelVolumeAxisScale_anchorsFirstComparableBarAtMidpointAndZoomsVariation() {
+        // Uniform price (25,000/L): first bar height = 1.0M/1.5M = 2/3, midpoint = 1/3
+        val uniformScale = com.example.ui.screens.computeFuelVolumeAxisScale(
+            amounts = listOf(1_000_000.0, 1_200_000.0, 1_500_000.0, 900_000.0),
+            volumes = listOf(40.0, 48.0, 60.0, 36.0)
+        )
+        assertEquals(0, uniformScale.anchorIndex)
+        assertEquals(1.0 / 3.0, uniformScale.anchorTargetHeightFraction.toDouble(), 0.001)
+        // Zoomed min/max expands the 36L..60L spread so fluctuation is clearly visible (~58% of height)
+        assertTrue(uniformScale.axisMinVolume > 20.0)
+        assertTrue(uniformScale.axisMaxVolume < 75.0)
+        val spreadRatio = (60.0 - 36.0) / (uniformScale.axisMaxVolume - uniformScale.axisMinVolume)
+        assertTrue(spreadRatio >= 0.55)
+
+        // Leading zero bars: skips empty bars and anchors at first comparable bar from the left (index 2)
+        val leadingZeroScale = com.example.ui.screens.computeFuelVolumeAxisScale(
+            amounts = listOf(0.0, 0.0, 800_000.0, 1_000_000.0),
+            volumes = listOf(0.0, 0.0, 40.0, 40.0)
+        )
+        assertEquals(2, leadingZeroScale.anchorIndex)
+        assertEquals(0.4, leadingZeroScale.anchorTargetHeightFraction.toDouble(), 0.001)
+        assertTrue(leadingZeroScale.axisMinVolume > 25.0)
+        assertTrue(leadingZeroScale.axisMaxVolume < 60.0)
+
+        // Provisional trailing bar (e.g., 120L projected) is excluded from volume scale calculation
+        val provisionalExcluded = com.example.ui.screens.computeFuelVolumeAxisScale(
+            amounts = listOf(1_000_000.0, 1_200_000.0, 1_100_000.0, 1_500_000.0),
+            volumes = listOf(40.0, 48.0, 44.0, 120.0),
+            isProvisionalFlags = listOf(false, false, false, true)
+        )
+        assertEquals(0, provisionalExcluded.anchorIndex)
+        assertTrue(provisionalExcluded.axisMaxVolume < 65.0)
+
+        // Interior zero keeps baseline at 0.0 so zero points still sit on bottom gridline
+        val interiorZeroScale = com.example.ui.screens.computeFuelVolumeAxisScale(
+            amounts = listOf(1_000_000.0, 0.0, 1_200_000.0),
+            volumes = listOf(40.0, 0.0, 50.0)
+        )
+        assertEquals(0.0, interiorZeroScale.axisMinVolume, 0.001)
+        assertTrue(interiorZeroScale.axisMaxVolume >= 50.0 * 1.12 - 0.001)
+
+        // Extreme spike where later bar has vastly more volume than first bar: clamps with >=12% ceiling headroom
+        val spikeScale = com.example.ui.screens.computeFuelVolumeAxisScale(
+            amounts = listOf(1_000_000.0, 1_000_000.0),
+            volumes = listOf(10.0, 80.0)
+        )
+        assertEquals(0, spikeScale.anchorIndex)
+        assertEquals(0.0, spikeScale.axisMinVolume, 0.001)
+        assertTrue(spikeScale.axisMaxVolume >= 80.0 * 1.12 - 0.001)
+        assertTrue(80.0 / spikeScale.axisMaxVolume <= 0.90)
+    }
 }

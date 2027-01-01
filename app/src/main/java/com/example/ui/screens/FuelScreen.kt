@@ -47,7 +47,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -77,6 +80,7 @@ import com.example.ui.common.SegmentedTabBar
 import com.example.ui.common.SelectionBottomSheet
 import com.example.ui.common.SelectionSheetOption
 import com.example.ui.common.TagColorPalette
+import com.example.ui.common.appCardBorder
 import com.example.ui.common.carCareButtonContentColor
 import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.LocalAppStrings
@@ -507,6 +511,8 @@ internal data class FuelChartBarUi(
     val detailTitle: String,
     val displayAmount: Double,
     val rawCashAmount: Double,
+    val displayVolume: Double = 0.0,
+    val rawCashVolume: Double = 0.0,
     val detailSubtitle: String?,
     val isProvisional: Boolean = false
 )
@@ -521,6 +527,7 @@ internal fun buildYearlyFuelChartBars(
     val perMonthSuffix = if (isVi) "/th" else "/mo"
     return yearlyBars.map { bar ->
         val displayVal = if (isProratedMode) bar.proratedFuelAmount else bar.fuelAmount
+        val displayVol = if (isProratedMode) bar.proratedFuelLiters else bar.cashFuelLiters
         val subtitle = when {
             isProratedMode && (bar.fuelAmount > 0.0 || bar.proratedFuelAmount > 0.0) ->
                 buildList {
@@ -548,8 +555,9 @@ internal fun buildYearlyFuelChartBars(
                             if (unitConfig.isElectric) "${bar.fillCount} charges" else "${bar.fillCount} fills"
                         }
                     )
-                    if (bar.proratedFuelLiters > 0.0) {
-                        add(FormatUtils.formatLiters(bar.proratedFuelLiters, unitConfig, language))
+                    val volToShow = if (bar.cashFuelLiters > 0.0) bar.cashFuelLiters else bar.proratedFuelLiters
+                    if (volToShow > 0.0) {
+                        add(FormatUtils.formatLiters(volToShow, unitConfig, language))
                     }
                     if (bar.activeMonthsCount > 0) {
                         val avgLbl = if (isVi) "TB" else "Avg"
@@ -563,6 +571,8 @@ internal fun buildYearlyFuelChartBars(
             detailTitle = if (isVi) "Năm ${bar.label}" else bar.label,
             displayAmount = displayVal,
             rawCashAmount = bar.fuelAmount,
+            displayVolume = displayVol,
+            rawCashVolume = bar.cashFuelLiters,
             detailSubtitle = subtitle,
             isProvisional = isProratedMode && bar.hasProvisionalMonths && bar.proratedFuelAmount > 0.0
         )
@@ -578,6 +588,7 @@ internal fun buildMonthlyFuelChartBars(
     val isVi = language == AppLanguage.VI
     return monthlyBars.map { bar ->
         val displayVal = if (isProratedMode) bar.proratedFuelAmount else bar.fuelAmount
+        val displayVol = if (isProratedMode) bar.proratedFuelLiters else bar.cashFuelLiters
         val totalLbl = if (isVi) "Tổng tháng" else "Month total"
         val subtitle = if (isProratedMode) {
             buildList {
@@ -604,8 +615,9 @@ internal fun buildMonthlyFuelChartBars(
                     val avgLbl = if (isVi) "Bình quân" else "Avg"
                     add("$avgLbl: ${FormatUtils.formatMoney(bar.proratedFuelAmount, unitConfig, language)}")
                 }
-                if (bar.proratedFuelLiters > 0.0) {
-                    add(FormatUtils.formatLiters(bar.proratedFuelLiters, unitConfig, language))
+                val volToShow = if (bar.cashFuelLiters > 0.0) bar.cashFuelLiters else bar.proratedFuelLiters
+                if (volToShow > 0.0) {
+                    add(FormatUtils.formatLiters(volToShow, unitConfig, language))
                 }
             }.joinToString(" • ")
         }
@@ -615,10 +627,98 @@ internal fun buildMonthlyFuelChartBars(
             detailTitle = if (isVi) "Tháng ${bar.monthLabel}" else bar.monthLabel,
             displayAmount = displayVal,
             rawCashAmount = bar.fuelAmount,
+            displayVolume = displayVol,
+            rawCashVolume = bar.cashFuelLiters,
             detailSubtitle = subtitle,
             isProvisional = isProratedMode && bar.isProratedProvisional && bar.proratedFuelAmount > 0.0
         )
     }
+}
+
+internal data class FuelVolumeAxisScale(
+    val axisMinVolume: Double,
+    val axisMaxVolume: Double,
+    val anchorIndex: Int?,
+    val anchorTargetHeightFraction: Float
+)
+
+internal fun computeFuelVolumeAxisScale(
+    amounts: List<Double>,
+    volumes: List<Double>,
+    isProvisionalFlags: List<Boolean> = List(volumes.size) { false }
+): FuelVolumeAxisScale {
+    val plottedIndices = volumes.indices.filter { !isProvisionalFlags.getOrElse(it) { false } }
+    val activeIndices = plottedIndices.filter { volumes[it] > 0.0 }
+    if (activeIndices.isEmpty()) {
+        return FuelVolumeAxisScale(
+            axisMinVolume = 0.0,
+            axisMaxVolume = 1.0,
+            anchorIndex = null,
+            anchorTargetHeightFraction = 0.5f
+        )
+    }
+
+    val firstActiveIdx = activeIndices.first()
+    val lastActiveIdx = activeIndices.last()
+    val maxAmount = amounts.maxOfOrNull { it }?.takeIf { it > 0.0 } ?: 0.0
+    val anchorIdx = activeIndices.firstOrNull { amounts.getOrElse(it) { 0.0 } > 0.0 } ?: firstActiveIdx
+    val anchorVol = volumes[anchorIdx]
+    val anchorCostRatio = if (maxAmount > 0.0) {
+        (amounts.getOrElse(anchorIdx) { 0.0 } / maxAmount).coerceIn(0.0, 1.0)
+    } else 0.0
+
+    // Target vertical position: exact midpoint of the first comparable bar from the left.
+    val targetAnchorFraction = if (anchorCostRatio > 0.0) {
+        (anchorCostRatio * 0.5).coerceIn(0.18, 0.55)
+    } else {
+        0.5
+    }
+
+    val positiveVols = activeIndices.map { volumes[it] }
+    val minPositiveVol = positiveVols.min()
+    val maxPositiveVol = positiveVols.max()
+    val hasInteriorZero = plottedIndices.any { it in firstActiveIdx..lastActiveIdx && volumes[it] <= 0.0 }
+
+    if (hasInteriorZero) {
+        val safeMax = maxOf(anchorVol / targetAnchorFraction, maxPositiveVol * 1.12).coerceAtLeast(1e-6)
+        val actualFraction = (anchorVol / safeMax).toFloat().coerceIn(0f, 1f)
+        return FuelVolumeAxisScale(
+            axisMinVolume = 0.0,
+            axisMaxVolume = safeMax,
+            anchorIndex = anchorIdx,
+            anchorTargetHeightFraction = actualFraction
+        )
+    }
+
+    val volSpread = maxPositiveVol - minPositiveVol
+    val (axisMin, axisMax) = if (volSpread < 1e-6) {
+        val span = minOf(anchorVol / targetAnchorFraction, maxOf(anchorVol * 0.5, 4.0))
+        val minV = (anchorVol - targetAnchorFraction * span).coerceAtLeast(0.0)
+        minV to (minV + span).coerceAtLeast(minV + 1e-6)
+    } else {
+        val lowerMargin = (targetAnchorFraction - 0.12).coerceAtLeast(0.08)
+        val upperMargin = (0.88 - targetAnchorFraction).coerceAtLeast(0.12)
+        val reqSpanLow = if (anchorVol > minPositiveVol) (anchorVol - minPositiveVol) / lowerMargin else 0.0
+        val reqSpanHigh = if (maxPositiveVol > anchorVol) (maxPositiveVol - anchorVol) / upperMargin else 0.0
+        // Ensure variations expand across ~58% of plot height when non-negative bounds permit.
+        val idealSpan = maxOf(reqSpanLow, reqSpanHigh, volSpread / 0.58)
+        val maxNonNegSpan = anchorVol / targetAnchorFraction
+        if (idealSpan <= maxNonNegSpan) {
+            val minV = (anchorVol - targetAnchorFraction * idealSpan).coerceAtLeast(0.0)
+            minV to (minV + idealSpan)
+        } else {
+            0.0 to maxOf(maxNonNegSpan, maxPositiveVol * 1.12).coerceAtLeast(1e-6)
+        }
+    }
+
+    val span = (axisMax - axisMin).coerceAtLeast(1e-6)
+    val actualFraction = ((anchorVol - axisMin) / span).toFloat().coerceIn(0f, 1f)
+    return FuelVolumeAxisScale(
+        axisMinVolume = axisMin,
+        axisMaxVolume = axisMax,
+        anchorIndex = anchorIdx,
+        anchorTargetHeightFraction = actualFraction
+    )
 }
 
 @Composable
@@ -633,6 +733,7 @@ private fun FuelSixMonthCanvasChartCard(
     var chartMode by remember { mutableIntStateOf(1) }
     // 0 = 12 tháng, 1 = Theo năm, 2 = 6 năm, 3 = 6 tháng (mặc định)
     var periodMode by remember { mutableIntStateOf(3) }
+    var showVolumeLine by remember { mutableStateOf(false) }
 
     var showCalcModeMenu by remember { mutableStateOf(false) }
     var showPeriodMenu by remember { mutableStateOf(false) }
@@ -707,10 +808,23 @@ private fun FuelSixMonthCanvasChartCard(
     val colors = MaterialTheme.carCareColors
     val isDenseBars = activeBars.size > 6
     val displayAmounts = remember(activeBars) { activeBars.map { it.displayAmount } }
+    val displayVolumes = remember(activeBars) { activeBars.map { it.displayVolume } }
+    val isProvisionalList = remember(activeBars) { activeBars.map { it.isProvisional } }
+    val lineVolumes = remember(activeBars) {
+        activeBars.map { if (it.isProvisional) 0.0 else it.displayVolume }
+    }
+    val hasVolumeData = remember(lineVolumes) { lineVolumes.any { it > 0.0 } }
+    val showDualAxisLine = showVolumeLine && hasVolumeData
     val maxVal = displayAmounts.maxOfOrNull { it }?.takeIf { it > 0.0 } ?: 1.0
+    val volumeAxisScale = remember(displayAmounts, lineVolumes, isProvisionalList) {
+        computeFuelVolumeAxisScale(displayAmounts, lineVolumes, isProvisionalList)
+    }
+    val minVolVal = volumeAxisScale.axisMinVolume
+    val maxVolVal = volumeAxisScale.axisMaxVolume
     val gridLineColor = colors.subtleDivider.copy(alpha = 0.78f)
     var selectedBarIndex by remember(activeBars, chartMode, periodMode, selectedYear) { mutableStateOf<Int?>(null) }
-    val activeAccent = if (isProratedMode) colors.accentBlue else colors.amber
+    val activeAccent = if (isProratedMode) colors.accentBlue else colors.mint
+    val volumeLineAccent = colors.amber
 
     val isElectric = unitCfg.isElectric
     val chartTitle = remember(isProratedMode, periodMode, selectedYear, isVi, isElectric) {
@@ -784,6 +898,42 @@ private fun FuelSixMonthCanvasChartCard(
         }
     }
 
+    val headerVolumeBadgeText = remember(periodMode, monthlyBars, yearlyBars, isProratedMode, unitCfg, language, hasVolumeData) {
+        if (!hasVolumeData) {
+            null
+        } else if (periodMode == 2) {
+            if (!isProratedMode) {
+                val volSum = yearlyBars.sumOf { it.cashFuelLiters }
+                if (volSum > 0.0) FormatUtils.formatVolumeCompact(volSum, unitCfg, language) else null
+            } else {
+                val activeYears = yearlyBars.filter { it.proratedFuelLiters > 0.0 }
+                val finalizedYears = activeYears.filter { !it.hasProvisionalMonths }
+                val sourceYears = finalizedYears.ifEmpty { activeYears }
+                if (sourceYears.isNotEmpty()) {
+                    val avgVol = sourceYears.sumOf { it.proratedFuelLiters } / sourceYears.size
+                    val yrSuffix = if (isVi) "/năm" else "/yr"
+                    val approxPrefix = if (finalizedYears.isEmpty()) "~" else ""
+                    "$approxPrefix${FormatUtils.formatVolumeCompact(avgVol, unitCfg, language)}$yrSuffix"
+                } else null
+            }
+        } else {
+            if (!isProratedMode) {
+                val volSum = monthlyBars.sumOf { it.cashFuelLiters }
+                if (volSum > 0.0) FormatUtils.formatVolumeCompact(volSum, unitCfg, language) else null
+            } else {
+                val activeMonths = monthlyBars.filter { it.proratedFuelLiters > 0.0 }
+                val finalizedMonths = activeMonths.filter { !it.isProratedProvisional }
+                val sourceMonths = finalizedMonths.ifEmpty { activeMonths }
+                if (sourceMonths.isNotEmpty()) {
+                    val avgVol = sourceMonths.sumOf { it.proratedFuelLiters } / sourceMonths.size
+                    val moSuffix = if (isVi) "/th" else "/mo"
+                    val approxPrefix = if (finalizedMonths.isEmpty()) "~" else ""
+                    "$approxPrefix${FormatUtils.formatVolumeCompact(avgVol, unitCfg, language)}$moSuffix"
+                } else null
+            }
+        }
+    }
+
     Surface(
         shape = AppUiTokens.CardShape,
         color = colors.surfacePrimary,
@@ -819,13 +969,30 @@ private fun FuelSixMonthCanvasChartCard(
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = headerBadgeText,
-                    fontFamily = MonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    color = activeAccent
-                )
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = headerBadgeText,
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                        color = activeAccent,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (headerVolumeBadgeText != null) {
+                        Text(
+                            text = headerVolumeBadgeText,
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 9.5.sp,
+                            lineHeight = 11.5.sp,
+                            color = volumeLineAccent,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -933,6 +1100,126 @@ private fun FuelSixMonthCanvasChartCard(
                             tint = colors.textSecondary,
                             modifier = Modifier.size(15.dp)
                         )
+                    }
+                }
+            }
+
+            // Dual-axis legend & volume overlay toggle row
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 10.dp, height = 10.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(activeAccent)
+                    )
+                    Text(
+                        text = if (isVi) {
+                            "Chi phí (${unitCfg.currency.symbol})"
+                        } else {
+                            "Spend (${unitCfg.currency.symbol})"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textSecondary
+                    )
+                }
+
+                val volUnit = unitCfg.volume.shortSymbol
+                val volChipLabel = if (hasVolumeData) {
+                    volUnit
+                } else {
+                    if (isVi) "Chưa có $volUnit" else "No $volUnit"
+                }
+                val hasChartSelection = selectedBarIndex != null
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Surface(
+                        shape = AppUiTokens.ChipShape,
+                        color = when {
+                            !hasVolumeData -> colors.surfaceSecondary.copy(alpha = 0.65f)
+                            showDualAxisLine -> volumeLineAccent.copy(alpha = if (colors.isDark) 0.16f else 0.11f)
+                            else -> colors.surfaceSecondary
+                        },
+                        border = if (showDualAxisLine) {
+                            appCardBorder(volumeLineAccent.copy(alpha = 0.36f))
+                        } else null,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(AppUiTokens.ChipShape)
+                            .clickable(enabled = hasVolumeData) { showVolumeLine = !showVolumeLine }
+                            .testTag("btn_toggle_fuel_chart_volume_line")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Canvas(modifier = Modifier.size(width = 16.dp, height = 10.dp)) {
+                                val swatchColor = if (showDualAxisLine) volumeLineAccent else colors.textTertiary
+                                val midY = size.height / 2f
+                                drawLine(
+                                    color = swatchColor,
+                                    start = Offset(0f, midY),
+                                    end = Offset(size.width, midY),
+                                    strokeWidth = 2.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                                drawCircle(
+                                    color = colors.surfacePrimary,
+                                    radius = 3.2.dp.toPx(),
+                                    center = Offset(size.width / 2f, midY)
+                                )
+                                drawCircle(
+                                    color = swatchColor,
+                                    radius = 2.2.dp.toPx(),
+                                    center = Offset(size.width / 2f, midY)
+                                )
+                            }
+                            Text(
+                                text = volChipLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (showDualAxisLine) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (showDualAxisLine) volumeLineAccent else colors.textTertiary
+                            )
+                        }
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable {
+                                selectedBarIndex = null
+                                showVolumeLine = false
+                            }
+                            .testTag("btn_refresh_fuel_chart")
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.surfaceSecondary,
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = LucideIcons.RotateCcw,
+                                    contentDescription = if (isVi) "Làm mới đồ thị" else "Reset chart view",
+                                    tint = if (hasChartSelection) colors.textSecondary else colors.textTertiary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1058,6 +1345,10 @@ private fun FuelSixMonthCanvasChartCard(
                 ChartSelectedBanner(
                     title = bar.detailTitle,
                     valueText = FormatUtils.formatMoney(bar.displayAmount, unitCfg, language),
+                    secondaryValueText = if (showDualAxisLine && !bar.isProvisional && bar.displayVolume > 0.0) {
+                        FormatUtils.formatLiters(bar.displayVolume, unitCfg, language)
+                    } else null,
+                    secondaryAccent = volumeLineAccent,
                     accent = activeAccent,
                     subtitle = bar.detailSubtitle
                 )
@@ -1066,108 +1357,339 @@ private fun FuelSixMonthCanvasChartCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             if (!isDenseBars) {
-                ChartBarTopLabelsRow(
-                    values = displayAmounts,
-                    selectedIndex = selectedBarIndex,
-                    accent = activeAccent
-                )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(modifier = Modifier.width(42.dp))
+                    ChartBarTopLabelsRow(
+                        values = displayAmounts,
+                        selectedIndex = selectedBarIndex,
+                        accent = activeAccent,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (showDualAxisLine) {
+                        Spacer(modifier = Modifier.width(44.dp))
+                    }
+                }
                 Spacer(modifier = Modifier.height(4.dp))
             }
 
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(112.dp)
-                    .pointerInput(activeBars, chartMode, periodMode, selectedYear) {
-                        detectTapGestures { offset ->
-                            if (activeBars.isNotEmpty() && size.width > 0) {
-                                val slot = size.width.toFloat() / activeBars.size
-                                val tappedIdx = (offset.x / slot).toInt().coerceIn(0, activeBars.lastIndex)
-                                selectedBarIndex = if (selectedBarIndex == tappedIdx) null else tappedIdx
-                            }
-                        }
-                    }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                val steps = 3
-                for (i in 0..steps) {
-                    val y = size.height * (i.toFloat() / steps.toFloat())
-                    drawLine(
-                        color = gridLineColor,
-                        start = Offset(0f, y),
-                        end = Offset(size.width, y),
-                        strokeWidth = 0.8.dp.toPx()
+                // Primary Left Y-Axis (Cost)
+                Column(
+                    modifier = Modifier
+                        .width(38.dp)
+                        .height(148.dp)
+                        .padding(top = 4.dp, bottom = 2.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End
+                ) {
+                    Text(
+                        text = FormatUtils.formatMoneyCompact(maxVal, unitCfg, language),
+                        fontFamily = MonoFontFamily,
+                        fontSize = 9.sp,
+                        color = colors.textTertiary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = FormatUtils.formatMoneyCompact(maxVal / 2.0, unitCfg, language),
+                        fontFamily = MonoFontFamily,
+                        fontSize = 9.sp,
+                        color = colors.textTertiary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = "0",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 9.sp,
+                        color = colors.textTertiary,
+                        maxLines = 1
                     )
                 }
 
-                if (activeBars.isNotEmpty()) {
-                    val slotWidth = size.width / activeBars.size
-                    val barWidth = (slotWidth * (if (isDenseBars) 0.56f else 0.44f)).coerceAtMost(32.dp.toPx())
-                    val radius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
-                    val topColor = if (isProratedMode) colors.mint else colors.amber.copy(alpha = 0.82f)
-                    val bottomColor = if (isProratedMode) colors.accentBlue else colors.amber
+                Spacer(modifier = Modifier.width(4.dp))
 
-                    displayAmounts.forEachIndexed { idx, amount ->
-                        val ratio = (amount / maxVal).toFloat().coerceIn(0f, 1f)
-                        val barHeight = if (amount > 0.0) {
-                            (size.height * ratio).coerceAtLeast(8.dp.toPx())
-                        } else {
-                            4.dp.toPx()
+                Canvas(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(148.dp)
+                        .testTag("fuel_dual_axis_combo_canvas")
+                        .pointerInput(activeBars, chartMode, periodMode, selectedYear) {
+                            detectTapGestures { offset ->
+                                if (activeBars.isNotEmpty() && size.width > 0) {
+                                    val slot = size.width.toFloat() / activeBars.size
+                                    val tappedIdx = (offset.x / slot).toInt().coerceIn(0, activeBars.lastIndex)
+                                    selectedBarIndex = if (selectedBarIndex == tappedIdx) null else tappedIdx
+                                }
+                            }
                         }
-                        val left = idx * slotWidth + (slotWidth - barWidth) / 2f
-                        val top = size.height - barHeight
-                        val isDimmed = selectedBarIndex != null && selectedBarIndex != idx
-                        val isProvisionalBar = activeBars.getOrNull(idx)?.isProvisional == true && amount > 0.0
-                        val alphaFactor = when {
-                            isProvisionalBar && isDimmed -> 0.24f
-                            isProvisionalBar -> 0.44f
-                            isDimmed -> 0.40f
-                            else -> 1f
-                        }
+                ) {
+                    val chartTopPad = 8.dp.toPx()
+                    val chartBottomPad = 4.dp.toPx()
+                    val plotHeight = (size.height - chartTopPad - chartBottomPad).coerceAtLeast(1f)
+                    val baseY = size.height - chartBottomPad
 
-                        drawRoundRect(
-                            brush = if (amount > 0.0) {
-                                Brush.verticalGradient(
-                                    listOf(
-                                        topColor.copy(alpha = alphaFactor),
-                                        bottomColor.copy(alpha = alphaFactor)
-                                    )
-                                )
-                            } else {
-                                Brush.verticalGradient(listOf(gridLineColor, gridLineColor))
-                            },
-                            topLeft = Offset(left, top),
-                            size = Size(barWidth, barHeight),
-                            cornerRadius = radius
+                    val steps = 2
+                    for (i in 0..steps) {
+                        val y = chartTopPad + plotHeight * (i.toFloat() / steps.toFloat())
+                        drawLine(
+                            color = gridLineColor,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 0.8.dp.toPx()
                         )
+                    }
 
-                        if (isProvisionalBar) {
-                            val strokeW = 1.4.dp.toPx()
-                            drawRoundRect(
-                                color = activeAccent.copy(alpha = if (isDimmed) 0.45f else 0.90f),
-                                topLeft = Offset(left + strokeW / 2f, top + strokeW / 2f),
-                                size = Size(
-                                    (barWidth - strokeW).coerceAtLeast(1f),
-                                    (barHeight - strokeW).coerceAtLeast(1f)
-                                ),
-                                cornerRadius = radius,
-                                style = Stroke(
-                                    width = strokeW,
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
-                                )
+                    if (activeBars.isNotEmpty()) {
+                        val slotWidth = size.width / activeBars.size
+                        val barWidth = (slotWidth * (if (isDenseBars) 0.56f else 0.44f)).coerceAtMost(30.dp.toPx())
+                        val radius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                        val topBarColor = activeAccent.copy(alpha = if (showDualAxisLine) 0.56f else 0.72f)
+                        val bottomBarColor = activeAccent.copy(alpha = if (showDualAxisLine) 0.80f else 1f)
+
+                        // Selected slot subtle vertical guide line
+                        selectedBarIndex?.takeIf { it in activeBars.indices }?.let { selIdx ->
+                            val guideX = selIdx * slotWidth + slotWidth / 2f
+                            drawLine(
+                                color = activeAccent.copy(alpha = 0.25f),
+                                start = Offset(guideX, chartTopPad),
+                                end = Offset(guideX, baseY),
+                                strokeWidth = 1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f), 0f)
                             )
                         }
+
+                        // 1. Primary Bars (Fuel Spend)
+                        displayAmounts.forEachIndexed { idx, amount ->
+                            val ratio = (amount / maxVal).toFloat().coerceIn(0f, 1f)
+                            val barHeight = if (amount > 0.0) {
+                                (plotHeight * ratio).coerceAtLeast(8.dp.toPx())
+                            } else {
+                                4.dp.toPx()
+                            }
+                            val left = idx * slotWidth + (slotWidth - barWidth) / 2f
+                            val top = baseY - barHeight
+                            val isDimmed = selectedBarIndex != null && selectedBarIndex != idx
+                            val isProvisionalBar = activeBars.getOrNull(idx)?.isProvisional == true && amount > 0.0
+                            val alphaFactor = when {
+                                isProvisionalBar && isDimmed -> 0.22f
+                                isProvisionalBar -> 0.42f
+                                isDimmed -> 0.34f
+                                else -> 1f
+                            }
+
+                            drawRoundRect(
+                                brush = if (amount > 0.0) {
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            topBarColor.copy(alpha = alphaFactor * topBarColor.alpha),
+                                            bottomBarColor.copy(alpha = alphaFactor * bottomBarColor.alpha)
+                                        )
+                                    )
+                                } else {
+                                    Brush.verticalGradient(listOf(gridLineColor, gridLineColor))
+                                },
+                                topLeft = Offset(left, top),
+                                size = Size(barWidth, barHeight),
+                                cornerRadius = radius
+                            )
+
+                            if (isProvisionalBar) {
+                                val strokeW = 1.4.dp.toPx()
+                                drawRoundRect(
+                                    color = activeAccent.copy(alpha = if (isDimmed) 0.45f else 0.90f),
+                                    topLeft = Offset(left + strokeW / 2f, top + strokeW / 2f),
+                                    size = Size(
+                                        (barWidth - strokeW).coerceAtLeast(1f),
+                                        (barHeight - strokeW).coerceAtLeast(1f)
+                                    ),
+                                    cornerRadius = radius,
+                                    style = Stroke(
+                                        width = strokeW,
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                                    )
+                                )
+                            }
+                        }
+
+                        // 2. Secondary Line Series (Volume in L / gal / kWh on Right Y-Axis, omitting provisional & leading empty months)
+                        if (showDualAxisLine) {
+                            val firstActiveVolIdx = activeBars.indices.firstOrNull { !activeBars[it].isProvisional && lineVolumes[it] > 0.0 }
+                            val plottedIndices = if (firstActiveVolIdx != null) {
+                                activeBars.indices.filter { it >= firstActiveVolIdx && !activeBars[it].isProvisional }
+                            } else emptyList()
+                            val volSpan = (maxVolVal - minVolVal).coerceAtLeast(1e-6)
+                            val linePointsByIdx = plottedIndices.associateWith { idx ->
+                                val vol = lineVolumes[idx]
+                                val volRatio = ((vol - minVolVal) / volSpan).toFloat().coerceIn(0f, 1f)
+                                val cx = idx * slotWidth + slotWidth / 2f
+                                val cy = baseY - plotHeight * volRatio
+                                Offset(cx, cy)
+                            }
+
+                            if (plottedIndices.size >= 2) {
+                                val haloWidth = 4.2.dp.toPx()
+                                val lineWidth = 2.2.dp.toPx()
+                                val solidPath = Path()
+                                var segmentStarted = false
+                                var prevIdx: Int? = null
+
+                                for (idx in plottedIndices) {
+                                    val pt = linePointsByIdx.getValue(idx)
+                                    if (prevIdx == null || idx != prevIdx + 1) {
+                                        if (segmentStarted) {
+                                            drawPath(
+                                                path = solidPath,
+                                                color = colors.surfacePrimary.copy(alpha = 0.88f),
+                                                style = Stroke(width = haloWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                            )
+                                            drawPath(
+                                                path = solidPath,
+                                                color = volumeLineAccent,
+                                                style = Stroke(width = lineWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                            )
+                                            solidPath.reset()
+                                        }
+                                        solidPath.moveTo(pt.x, pt.y)
+                                        segmentStarted = true
+                                    } else {
+                                        solidPath.lineTo(pt.x, pt.y)
+                                    }
+                                    prevIdx = idx
+                                }
+                                if (segmentStarted) {
+                                    drawPath(
+                                        path = solidPath,
+                                        color = colors.surfacePrimary.copy(alpha = 0.88f),
+                                        style = Stroke(width = haloWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                    )
+                                    drawPath(
+                                        path = solidPath,
+                                        color = volumeLineAccent,
+                                        style = Stroke(width = lineWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                    )
+                                }
+                            }
+
+                            val nodeRadius = if (isDenseBars) 2.5.dp.toPx() else 3.1.dp.toPx()
+                            val haloRadius = nodeRadius + 1.4.dp.toPx()
+                            plottedIndices.forEach { idx ->
+                                val pt = linePointsByIdx.getValue(idx)
+                                val vol = lineVolumes[idx]
+                                val isSel = selectedBarIndex == idx
+                                val isDimmed = selectedBarIndex != null && !isSel
+                                when {
+                                    isSel -> {
+                                        drawCircle(
+                                            color = volumeLineAccent.copy(alpha = 0.28f),
+                                            radius = haloRadius + 3.2.dp.toPx(),
+                                            center = pt
+                                        )
+                                        drawCircle(
+                                            color = colors.surfacePrimary,
+                                            radius = haloRadius + 0.6.dp.toPx(),
+                                            center = pt
+                                        )
+                                        drawCircle(
+                                            color = volumeLineAccent,
+                                            radius = nodeRadius + 0.8.dp.toPx(),
+                                            center = pt
+                                        )
+                                    }
+                                    vol > 0.0 -> {
+                                        drawCircle(
+                                            color = colors.surfacePrimary,
+                                            radius = haloRadius,
+                                            center = pt
+                                        )
+                                        drawCircle(
+                                            color = volumeLineAccent.copy(alpha = if (isDimmed) 0.45f else 1f),
+                                            radius = nodeRadius,
+                                            center = pt
+                                        )
+                                    }
+                                    else -> {
+                                        drawCircle(
+                                            color = colors.surfacePrimary,
+                                            radius = nodeRadius * 0.85f,
+                                            center = pt
+                                        )
+                                        drawCircle(
+                                            color = volumeLineAccent.copy(alpha = if (isDimmed) 0.30f else 0.55f),
+                                            radius = nodeRadius * 0.85f,
+                                            center = pt,
+                                            style = Stroke(width = 1.2.dp.toPx())
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Secondary Right Y-Axis (Fuel Volume in L / gal / kWh)
+                if (showDualAxisLine) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Column(
+                        modifier = Modifier
+                            .width(40.dp)
+                            .height(148.dp)
+                            .padding(top = 4.dp, bottom = 2.dp)
+                            .testTag("fuel_chart_right_volume_axis"),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        Text(
+                            text = FormatUtils.formatVolumeCompact(maxVolVal, unitCfg, language),
+                            fontFamily = MonoFontFamily,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = volumeLineAccent,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = FormatUtils.formatVolumeCompact((minVolVal + maxVolVal) / 2.0, unitCfg, language),
+                            fontFamily = MonoFontFamily,
+                            fontSize = 9.sp,
+                            color = volumeLineAccent.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = if (minVolVal <= 0.0) {
+                                "0 ${unitCfg.volume.shortSymbol}"
+                            } else {
+                                FormatUtils.formatVolumeCompact(minVolVal, unitCfg, language)
+                            },
+                            fontFamily = MonoFontFamily,
+                            fontSize = 9.sp,
+                            color = volumeLineAccent.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            ChartAxisLabelsRow(
-                labels = activeBars.map { it.label },
-                selectedIndex = selectedBarIndex,
-                accent = activeAccent,
-                isDense = isDenseBars
-            )
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.width(42.dp))
+                ChartAxisLabelsRow(
+                    labels = activeBars.map { it.label },
+                    selectedIndex = selectedBarIndex,
+                    accent = activeAccent,
+                    isDense = isDenseBars,
+                    modifier = Modifier.weight(1f)
+                )
+                if (showDualAxisLine) {
+                    Spacer(modifier = Modifier.width(44.dp))
+                }
+            }
 
             if (isProratedMode && activeBars.any { it.isProvisional }) {
                 Spacer(modifier = Modifier.height(8.dp))

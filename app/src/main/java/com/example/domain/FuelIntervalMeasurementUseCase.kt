@@ -451,6 +451,7 @@ object FuelIntervalMeasurementUseCase {
         }
 
         val fuelBuckets = DoubleArray(count)
+        val cashLitersBuckets = DoubleArray(count)
         val maintBuckets = DoubleArray(count)
         val serviceRepairBuckets = DoubleArray(count)
         val diyBuckets = DoubleArray(count)
@@ -458,16 +459,26 @@ object FuelIntervalMeasurementUseCase {
         val fuelRecords = mutableListOf<MaintenanceRecord>()
         val itemCal = Calendar.getInstance()
 
+        fun effectiveVolume(rec: MaintenanceRecord): Double {
+            return rec.fuelLiters?.takeIf { it > 0.0 }
+                ?: rec.fuelPricePerLiter?.takeIf { it > 0.0 && rec.cost > 0.0 }?.let { rec.cost / it }
+                ?: 0.0
+        }
+
         for (rec in records) {
-            if (rec.type == "FUEL") {
+            val normalizedCat = com.example.data.model.ExpenseCategories.normalizeCategory(rec.type, rec.title, rec.itemsDone)
+            if (rec.type == "FUEL" || normalizedCat == com.example.data.model.PrimaryExpenseCategory.FUEL) {
                 fuelRecords.add(rec)
             }
             itemCal.timeInMillis = rec.timestamp
             val key = itemCal.get(Calendar.YEAR) * 12 + itemCal.get(Calendar.MONTH)
             for (idx in 0 until count) {
                 if (keys[idx] == key) {
-                    when (com.example.data.model.ExpenseCategories.normalizeCategory(rec.type, rec.title, rec.itemsDone)) {
-                        com.example.data.model.PrimaryExpenseCategory.FUEL -> fuelBuckets[idx] += rec.cost
+                    when (normalizedCat) {
+                        com.example.data.model.PrimaryExpenseCategory.FUEL -> {
+                            fuelBuckets[idx] += rec.cost
+                            cashLitersBuckets[idx] += effectiveVolume(rec)
+                        }
                         com.example.data.model.PrimaryExpenseCategory.INSURANCE,
                         com.example.data.model.PrimaryExpenseCategory.INSPECTION -> {
                             maintBuckets[idx] += rec.cost
@@ -510,7 +521,7 @@ object FuelIntervalMeasurementUseCase {
 
             for (i in 0 until n) {
                 val rec = sortedFuel[i]
-                val liters = rec.fuelLiters ?: 0.0
+                val liters = effectiveVolume(rec)
                 val srcKey = monthKeys[i]
                 val srcIdx = keys.indexOf(srcKey)
 
@@ -617,6 +628,7 @@ object FuelIntervalMeasurementUseCase {
                 insuranceInspectionAmount = insuranceInspectionBuckets[idx],
                 proratedFuelAmount = proratedFuelBuckets[idx],
                 proratedFuelLiters = proratedLitersBuckets[idx],
+                cashFuelLiters = cashLitersBuckets[idx],
                 proratedCoveredDays = if (proratedFuelBuckets[idx] > 0.0) daysInMonths[idx].toDouble() else 0.0,
                 daysInMonth = daysInMonths[idx],
                 cutoffShiftedInAmount = cutoffShiftedIn[idx],
@@ -658,6 +670,7 @@ object FuelIntervalMeasurementUseCase {
                 fuelAmount = monthlyBars.sumOf { it.fuelAmount },
                 proratedFuelAmount = monthlyBars.sumOf { it.proratedFuelAmount },
                 proratedFuelLiters = monthlyBars.sumOf { it.proratedFuelLiters },
+                cashFuelLiters = monthlyBars.sumOf { it.cashFuelLiters },
                 activeMonthsCount = monthlyBars.count { it.proratedFuelAmount > 0.0 },
                 fillCount = yearRecordsCount,
                 hasProvisionalMonths = monthlyBars.any { it.isProratedProvisional && it.proratedFuelAmount > 0.0 },
